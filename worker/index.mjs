@@ -1,11 +1,12 @@
 import { createApiEngine } from "../lib/engine.mjs";
 import { MemoryCohortAuditor } from "../lib/audit-core.mjs";
+import baselineCohort from "./baseline-data.mjs";
 
 let auditor = null;
 let engine = null;
 
 function getRuntime() {
-  if (!auditor) auditor = new MemoryCohortAuditor();
+  if (!auditor) auditor = new MemoryCohortAuditor(baselineCohort);
   if (!engine) {
     engine = createApiEngine({
       getApiKey: (env) => env?.COINGECKO_API_KEY || "",
@@ -13,20 +14,6 @@ function getRuntime() {
     });
   }
   return { auditor, engine };
-}
-
-async function ensureBaseline(request, env, auditorInst) {
-  if (auditorInst.seeded || !env?.ASSETS) return;
-  try {
-    const baseReq = new Request(new URL("/data/audit-baseline.json", request.url));
-    const res = await env.ASSETS.fetch(baseReq);
-    if (res.ok) {
-      const data = await res.json();
-      auditorInst.seed(data);
-    }
-  } catch {
-    // Continue cleanly if baseline asset unavailable
-  }
 }
 
 export default {
@@ -38,7 +25,6 @@ export default {
           JSON.stringify({
             ok: true,
             runtime: "cloudflare-worker",
-            hasAssets: Boolean(env?.ASSETS),
             hasApiKey: Boolean(env?.COINGECKO_API_KEY),
           }),
           {
@@ -50,9 +36,6 @@ export default {
 
       const rt = getRuntime();
       if (url.pathname.startsWith("/api/")) {
-        if (url.pathname.startsWith("/api/audit/")) {
-          await ensureBaseline(request, env, rt.auditor);
-        }
         const headers = {};
         for (const [k, v] of request.headers.entries()) {
           headers[k.toLowerCase()] = v;
@@ -71,13 +54,7 @@ export default {
         return new Response(out.body, { status: out.status, headers: out.headers });
       }
 
-      if (!env?.ASSETS) {
-        return new Response(JSON.stringify({ error: "ASSETS binding missing in Cloudflare Worker environment" }), {
-          status: 500,
-          headers: { "content-type": "application/json; charset=utf-8" },
-        });
-      }
-      return await env.ASSETS.fetch(request);
+      return new Response("Not found", { status: 404 });
     } catch (err) {
       return new Response(
         JSON.stringify({ error: err?.message || String(err), stack: err?.stack || "" }),
