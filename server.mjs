@@ -1,6 +1,7 @@
 import http from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,7 +47,9 @@ const ALLOWED_ORIGINS = new Set(
     .filter(Boolean)
 );
 
-const DATA_DIR = path.join(ROOT, ".data");
+const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), "longtail-radar-data")
+  : path.join(ROOT, ".data");
 const auditor = new CohortAuditor({
   cohortFile: path.join(DATA_DIR, "cohort.json"),
   baselineFile: path.join(SITE, "data", "audit-baseline.json"),
@@ -161,6 +164,11 @@ function jsonResponse(res, status, data) {
 }
 
 async function readBody(req, maxBytes = 256_000) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === "object" && !Buffer.isBuffer(req.body)) return req.body;
+    if (typeof req.body === "string") return req.body ? JSON.parse(req.body) : {};
+    if (Buffer.isBuffer(req.body)) return req.body.length ? JSON.parse(req.body.toString("utf8")) : {};
+  }
   let raw = "";
   for await (const chunk of req) {
     raw += chunk;
@@ -176,7 +184,8 @@ function originAllowed(req) {
   if (ALLOWED_ORIGINS.has(origin)) return true;
   try {
     const oHost = new URL(origin).host;
-    if (req.headers.host && oHost === req.headers.host) return true;
+    const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+    if ((req.headers.host && oHost === req.headers.host) || (forwardedHost && oHost === forwardedHost)) return true;
   } catch {
     return false;
   }
@@ -865,102 +874,107 @@ async function handleRawCgProxy(res, url) {
 // HTTP Server
 // ---------------------------------------------------------------------------
 
-http
-  .createServer(async (req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
-    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "local";
+export async function handleRequest(req, res) {
+  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket?.remoteAddress || "local";
 
-    if (url.pathname.startsWith("/api/") && rateLimited(ip)) {
-      return jsonResponse(res, 429, { error: "Rate limit exceeded; please slow down." });
+  if (url.pathname.startsWith("/api/") && rateLimited(ip)) {
+    return jsonResponse(res, 429, { error: "Rate limit exceeded; please slow down." });
+  }
+
+  try {
+    if (req.method === "GET" && url.pathname === "/api/status") {
+      return jsonResponse(res, 200, {
+        live: Boolean(API_KEY),
+        name: "LongTail Radar",
+        version: "2.0",
+        features: { jupiter: true, rugcheck: true, audit: true, walletXray: true, rwa: true },
+      });
     }
 
-    try {
-      if (req.method === "GET" && url.pathname === "/api/status") {
-        return jsonResponse(res, 200, {
-          live: Boolean(API_KEY),
-          name: "LongTail Radar",
-          version: "2.0",
-          features: { jupiter: true, rugcheck: true, audit: true, walletXray: true, rwa: true },
-        });
-      }
-
-      if (req.method === "GET" && url.pathname === "/api/discover") {
-        if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
-        return jsonResponse(res, 200, await handleDiscover(url));
-      }
-
-      if (req.method === "POST" && url.pathname === "/api/deep-scan") {
-        if (!originAllowed(req)) return jsonResponse(res, 403, { error: "Origin not allowed" });
-        if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
-        const body = await readBody(req);
-        return jsonResponse(res, 200, await handleDeepScan(body));
-      }
-
-      if (req.method === "POST" && url.pathname === "/api/sparklines") {
-        if (!originAllowed(req)) return jsonResponse(res, 403, { error: "Origin not allowed" });
-        if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
-        const body = await readBody(req);
-        return jsonResponse(res, 200, await handleSparklines(body));
-      }
-
-      const tearMatch = url.pathname.match(/^\/api\/token\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/tearsheet$/);
-      if (req.method === "GET" && tearMatch) {
-        if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
-        return jsonResponse(res, 200, await handleTearsheet(tearMatch[1], tearMatch[2], url));
-      }
-
-      if (req.method === "GET" && url.pathname === "/api/jupiter/probe") {
-        const mint = url.searchParams.get("mint") || "";
-        const tradeSize = Math.max(100, Number(url.searchParams.get("tradeSize") || 2000));
-        const maxSlippage = Number(url.searchParams.get("maxSlippage") || 3);
-        if (!mint) return jsonResponse(res, 400, { error: "Missing mint" });
-        return jsonResponse(res, 200, await probeLiquidityLadder(mint, tradeSize, maxSlippage));
-      }
-
-      if (req.method === "GET" && url.pathname === "/api/audit/cohort") {
-        return jsonResponse(res, 200, await auditor.getReport());
-      }
-
-      if (req.method === "POST" && url.pathname === "/api/audit/resolve") {
-        if (!originAllowed(req)) return jsonResponse(res, 403, { error: "Origin not allowed" });
-        if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
-        const body = await readBody(req).catch(() => ({}));
-        const result = await auditor.resolvePending((p, q) => cgFetch(p, q), {
-          tradeSizeUsd: Number(body?.tradeSize || 2000),
-          maxPools: Number(body?.maxPools || 20),
-        });
-        return jsonResponse(res, 200, result);
-      }
-
-      const walletMatch = url.pathname.match(/^\/api\/wallet\/([^/]+)\/xray$/);
-      if (req.method === "GET" && walletMatch) {
-        if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
-        let decodedAddr = walletMatch[1];
-        try { decodedAddr = decodeURIComponent(decodedAddr); } catch {}
-        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(decodedAddr)) {
-          return jsonResponse(res, 400, { error: "Invalid Solana wallet address (expected base58 public key)" });
-        }
-        return jsonResponse(res, 200, await handleWalletXray(decodedAddr, url));
-      }
-
-      if (req.method === "GET" && url.pathname === "/api/rwa/solana") {
-        if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
-        return jsonResponse(res, 200, await handleRwaSolana(url));
-      }
-
-      if (req.method === "GET" && url.pathname.startsWith("/api/cg/")) {
-        return handleRawCgProxy(res, url);
-      }
-
-      if (req.method !== "GET") {
-        return jsonResponse(res, 405, { error: "Method not allowed" });
-      }
-      return sendStatic(res, url.pathname);
-    } catch (err) {
-      return jsonResponse(res, 500, { error: err.message || "Internal server error" });
+    if (req.method === "GET" && url.pathname === "/api/discover") {
+      if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
+      return jsonResponse(res, 200, await handleDiscover(url));
     }
-  })
-  .listen(PORT, HOST, () => {
+
+    if (req.method === "POST" && url.pathname === "/api/deep-scan") {
+      if (!originAllowed(req)) return jsonResponse(res, 403, { error: "Origin not allowed" });
+      if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
+      const body = await readBody(req);
+      return jsonResponse(res, 200, await handleDeepScan(body));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sparklines") {
+      if (!originAllowed(req)) return jsonResponse(res, 403, { error: "Origin not allowed" });
+      if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
+      const body = await readBody(req);
+      return jsonResponse(res, 200, await handleSparklines(body));
+    }
+
+    const tearMatch = url.pathname.match(/^\/api\/token\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/tearsheet$/);
+    if (req.method === "GET" && tearMatch) {
+      if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
+      return jsonResponse(res, 200, await handleTearsheet(tearMatch[1], tearMatch[2], url));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/jupiter/probe") {
+      const mint = url.searchParams.get("mint") || "";
+      const tradeSize = Math.max(100, Number(url.searchParams.get("tradeSize") || 2000));
+      const maxSlippage = Number(url.searchParams.get("maxSlippage") || 3);
+      if (!mint) return jsonResponse(res, 400, { error: "Missing mint" });
+      return jsonResponse(res, 200, await probeLiquidityLadder(mint, tradeSize, maxSlippage));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/audit/cohort") {
+      return jsonResponse(res, 200, await auditor.getReport());
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/audit/resolve") {
+      if (!originAllowed(req)) return jsonResponse(res, 403, { error: "Origin not allowed" });
+      if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
+      const body = await readBody(req).catch(() => ({}));
+      const result = await auditor.resolvePending((p, q) => cgFetch(p, q), {
+        tradeSizeUsd: Number(body?.tradeSize || 2000),
+        maxPools: Number(body?.maxPools || 20),
+      });
+      return jsonResponse(res, 200, result);
+    }
+
+    const walletMatch = url.pathname.match(/^\/api\/wallet\/([^/]+)\/xray$/);
+    if (req.method === "GET" && walletMatch) {
+      if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
+      let decodedAddr = walletMatch[1];
+      try { decodedAddr = decodeURIComponent(decodedAddr); } catch {}
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(decodedAddr)) {
+        return jsonResponse(res, 400, { error: "Invalid Solana wallet address (expected base58 public key)" });
+      }
+      return jsonResponse(res, 200, await handleWalletXray(decodedAddr, url));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/rwa/solana") {
+      if (!API_KEY) return jsonResponse(res, 503, { error: "Live CoinGecko key not configured" });
+      return jsonResponse(res, 200, await handleRwaSolana(url));
+    }
+
+    if (req.method === "GET" && url.pathname.startsWith("/api/cg/")) {
+      return handleRawCgProxy(res, url);
+    }
+
+    if (req.method !== "GET") {
+      return jsonResponse(res, 405, { error: "Method not allowed" });
+    }
+    return sendStatic(res, url.pathname);
+  } catch (err) {
+    return jsonResponse(res, 500, { error: err.message || "Internal server error" });
+  }
+}
+
+const isDirectMain =
+  !process.env.VERCEL && path.basename(process.argv[1] || "") === "server.mjs";
+
+if (isDirectMain) {
+  http.createServer(handleRequest).listen(PORT, HOST, () => {
     console.log(`LongTail Radar v2: http://${HOST}:${PORT}`);
     console.log(API_KEY ? "Data: live CoinGecko Analyst API + Jupiter + RugCheck" : "Data: demo fallback mode (set COINGECKO_API_KEY in .env for live mode)");
   });
+}
