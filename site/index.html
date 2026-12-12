@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090c10">
+  <meta name="description" content="Solana pre-trade anti-rug scanner, live Jupiter execution-sizing, and survivorship-free OHLCV audit terminal powered by CoinGecko API.">
+  <title>LongTail Radar — Solana Pre-Trade Risk &amp; Execution Terminal</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%239be23f'/%3E%3Ctext x='16' y='21' font-family='monospace' font-weight='700' font-size='14' text-anchor='middle' fill='%2315200a'%3ELT%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a class="brand" href="#scanner" data-view-link="scanner" aria-label="LongTail Radar home">
+          <span class="brand-mark">LT</span>
+          <span>LongTail<span class="brand-dim"> Radar</span></span>
+        </a>
+        <nav class="top-nav" aria-label="Primary views">
+          <button type="button" class="nav-tab active" data-view="scanner">Scanner</button>
+          <button type="button" class="nav-tab" data-view="audit">Audit <span class="nav-pill">Proof</span></button>
+          <button type="button" class="nav-tab" data-view="wallet">Wallet X-Ray</button>
+          <button type="button" class="nav-tab" data-view="rwa">Solana RWA</button>
+        </nav>
+      </div>
+
+      <div class="top-actions">
+        <div class="global-param">
+          <label for="globalTradeSize">Size</label>
+          <span class="help-tip" tabindex="0" aria-label="About Size">?<span class="help-popover"><strong>Simulated Trade Size (USDC)</strong><br>Tests live buy + sell friction on Jupiter v1 across Scanner, Tearsheet, and Solana RWA for this exact dollar amount.</span></span>
+          <select id="globalTradeSize">
+            <option value="500">$500</option>
+            <option value="2000" selected>$2,000</option>
+            <option value="5000">$5,000</option>
+            <option value="10000">$10,000</option>
+          </select>
+        </div>
+        <div class="global-param">
+          <label for="globalMaxSlippage">Max RT Cost</label>
+          <span class="help-tip" tabindex="0" aria-label="About Max RT Cost">?<span class="help-popover"><strong>Max Round-Trip Cost Budget</strong><br>Max acceptable total loss (buy + sell slippage, DEX fees &amp; hidden tax) when entering and immediately exiting. Drives Gate G6 and calculates <em>Max Safe Size</em>.</span></span>
+          <select id="globalMaxSlippage">
+            <option value="1">1%</option>
+            <option value="3" selected>3%</option>
+            <option value="5">5%</option>
+            <option value="10">10%</option>
+          </select>
+        </div>
+        <span id="modeBadge" class="mode-badge"><i></i> CONNECTING</span>
+        <button id="refreshBtn" class="icon-button" title="Refresh active view">↻ <span>Refresh</span></button>
+      </div>
+    </header>
+
+    <div class="cg-attribution-bar">
+      <a class="cg-badge" href="https://www.coingecko.com" target="_blank" rel="noopener noreferrer">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#8dc63f"/>
+          <circle cx="9.2" cy="9.5" r="2.1" fill="#0b0e12"/>
+          <circle cx="14.5" cy="13.5" r="4.5" fill="none" stroke="#0b0e12" stroke-width="2"/>
+        </svg>
+        <span>Data provided by <strong>CoinGecko</strong></span>
+      </a>
+      <span class="attr-sep">·</span>
+      <span class="attr-meta">Execution quotes via Jupiter v1 · LP &amp; Token-2022 via RugCheck · Scores &amp; Hard Gates are independent heuristics, not financial advice</span>
+    </div>
+
+    <main>
+      <div id="globalNotice" class="notice" hidden></div>
+
+      <!-- VIEW 1: SCANNER -->
+      <section id="view-scanner" class="view-panel">
+        <section class="metric-strip" aria-label="Scanner summary">
+          <div><span class="metric-label">LONG-TAIL CANDIDATES</span><strong id="kpiTotal">—</strong><small id="kpiMajorsHint">Majors &amp; stables filtered</small></div>
+          <div><span class="metric-label">HARD-GATE PASS</span><strong id="kpiPass" class="text-lime">—</strong><small>Zero fatal traps in checked gates</small></div>
+          <div><span class="metric-label">TRAPS BLOCKED</span><strong id="kpiBlocked" class="text-red">—</strong><small>Flagged by G1–G6 hard rules</small></div>
+          <div class="metric-status"><span class="metric-label">LAST SCAN</span><strong id="kpiUpdated">—</strong><small id="kpiSource">Initializing…</small></div>
+        </section>
+
+        <div class="section-heading">
+          <div>
+            <span class="section-index">01 / PRE-TRADE ANTI-RUG SCANNER</span>
+            <h1>Screen Solana long-tail pools.<br><em>Block traps before sizing.</em></h1>
+            <p>Four Solana-first CoinGecko feeds deduplicated and vetted through 6 hard risk gates, real FDV/depth ratios, and live Jupiter round-trip exit checks.</p>
+          </div>
+          <div class="heading-cta">
+            <button id="deepScanBtn" class="primary-button" type="button">⚡ Deep Scan Top 8 (LP + Jupiter)</button>
+            <small id="deepScanHint">Runs CoinGecko Info/Holders + RugCheck LP + Jupiter RT quote</small>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="verdict-tabs" role="tablist" aria-label="Filter by gate verdict">
+            <button class="tab active" data-verdict="all">All <span id="tabAllCount">0</span></button>
+            <button class="tab" data-verdict="PASS">Pass <span id="tabPassCount">0</span></button>
+            <button class="tab" data-verdict="CAUTION">Caution <span id="tabCautionCount">0</span></button>
+            <button class="tab" data-verdict="BLOCKED">Blocked Traps <span id="tabBlockedCount">0</span></button>
+          </div>
+          <label class="search-wrap"><span>⌕</span><input id="searchInput" type="search" placeholder="Search symbol, name, mint, DEX…" autocomplete="off"></label>
+          <select id="networkSelect" aria-label="Network focus">
+            <option value="solana" selected>Solana (Default)</option>
+            <option value="solana,base,eth,arbitrum,bsc">Cross-chain (+Solana)</option>
+          </select>
+          <select id="sortSelect" aria-label="Sort candidates">
+            <option value="verdict">Sort: Verdict &amp; Quality</option>
+            <option value="quality">Sort: Quality Score</option>
+            <option value="liquidity">Sort: Pool Liquidity</option>
+            <option value="volume">Sort: 24h Volume</option>
+            <option value="newest">Sort: Newest Pool</option>
+          </select>
+        </div>
+
+        <div class="strategy-bar">
+          <div class="strategy-presets" role="group" aria-label="Discovery strategy">
+            <button class="strategy-preset active" data-profile="early">Early Gem (≤7d)</button>
+            <button class="strategy-preset" data-profile="organic">Organic Growth</button>
+            <button class="strategy-preset" data-profile="liquid">Deep Liquid ($100K+)</button>
+          </div>
+          <label class="toggle-chip"><input id="includeMajorsToggle" type="checkbox"> Include majors/stables</label>
+          <details class="advanced-drawer">
+            <summary>Advanced Weights &amp; Floors</summary>
+            <div class="advanced-body">
+              <div class="advanced-floors">
+                <label>Min Liquidity
+                  <select id="minLiqSelect">
+                    <option value="5000">$5K</option>
+                    <option value="10000" selected>$10K</option>
+                    <option value="25000">$25K</option>
+                    <option value="50000">$50K</option>
+                    <option value="100000">$100K</option>
+                  </select>
+                </label>
+                <label>Min 24h Vol
+                  <select id="minVolSelect">
+                    <option value="1000">$1K</option>
+                    <option value="2000" selected>$2K</option>
+                    <option value="10000">$10K</option>
+                    <option value="50000">$50K</option>
+                  </select>
+                </label>
+                <label>Min 24h Txns
+                  <select id="minTxSelect">
+                    <option value="5">≥ 5</option>
+                    <option value="20" selected>≥ 20</option>
+                    <option value="80">≥ 80</option>
+                    <option value="150">≥ 150</option>
+                  </select>
+                </label>
+              </div>
+              <div class="advanced-weights">
+                <label><span>Demand &amp; Growth <b id="wDemandVal">35</b></span><input type="range" min="0" max="100" value="35" data-w="demand"></label>
+                <label><span>Valuation &amp; Depth <b id="wValuationVal">20</b></span><input type="range" min="0" max="100" value="20" data-w="valuation"></label>
+                <label><span>Resilience &amp; Exec <b id="wResilienceVal">25</b></span><input type="range" min="0" max="100" value="25" data-w="resilience"></label>
+                <label><span>Smart Money <b id="wSmartVal">20</b></span><input type="range" min="0" max="100" value="20" data-w="smart"></label>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="table-wrap">
+          <table class="asset-table">
+            <thead>
+              <tr>
+                <th>ASSET / POOL</th>
+                <th>VERDICT &amp; GATES</th>
+                <th>LIQUIDITY · LIQ/FDV</th>
+                <th>24H VOL · WASH CHECK</th>
+                <th>1H / 6H / 24H TRAJECTORY</th>
+                <th>QUALITY · COVERAGE</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="scannerRows"></tbody>
+          </table>
+          <div id="scannerEmpty" class="empty-state" hidden>
+            <strong>No candidates match your current filters</strong>
+            <p>Lower the liquidity floor or switch to the All tab to inspect blocked traps.</p>
+          </div>
+        </div>
+        <div class="table-footer">
+          <span id="scannerFooterCount">Showing — candidates</span>
+          <span>Data provided by <a href="https://www.coingecko.com" target="_blank" rel="noopener noreferrer">CoinGecko</a> · Jupiter v1 · RugCheck</span>
+        </div>
+      </section>
+
+      <!-- STANDALONE PRE-TRADE TEARSHEET VIEW -->
+      <section id="tearsheetPanel" class="view-panel tearsheet-panel" hidden>
+        <div class="tearsheet-head">
+          <div>
+            <span class="section-index">02 / PRE-TRADE TEARSHEET &amp; POSITION SIZER</span>
+            <h2 id="tsTitle">—</h2>
+            <p id="tsSubtitle"></p>
+          </div>
+          <div class="tearsheet-actions">
+            <div id="tsLinks" class="external-links"></div>
+            <button id="tsCopyLinkBtn" class="icon-button" type="button">⧉ Copy Link</button>
+            <button id="tsBackBtn" class="icon-button" type="button">← Back to Scanner</button>
+          </div>
+        </div>
+        <div id="tsLoading" class="detail-loading" hidden><span class="spinner"></span> Running CoinGecko, RugCheck &amp; 4-tier Jupiter execution probe…</div>
+        <div id="tsBody" class="tearsheet-body"></div>
+      </section>
+
+      <!-- VIEW 2: SURVIVORSHIP-FREE OHLCV AUDIT -->
+      <section id="view-audit" class="view-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <span class="section-index">03 / SURVIVORSHIP-FREE OHLCV AUDITOR</span>
+            <h1>Does gating actually prevent rugs?<br><em>Audited on dead &amp; live pools.</em></h1>
+            <p>Standard screeners delete collapsed tokens when they drop off trending pages. LongTail Radar retains every tracked Solana pool and settles 24h outcomes &amp; max drawdowns directly via CoinGecko hourly OHLCV, deducting estimated DEX fees &amp; slippage.</p>
+          </div>
+          <div class="heading-cta">
+            <button id="runAuditBtn" class="primary-button" type="button">↻ Resolve Cohort via Live OHLCV</button>
+            <small id="auditTimestamp">Baseline cohort loaded</small>
+          </div>
+        </div>
+
+        <div id="auditContent"></div>
+      </section>
+
+      <!-- VIEW 3: SOLANA WALLET RISK X-RAY -->
+      <section id="view-wallet" class="view-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <span class="section-index">04 / SOLANA WALLET RISK X-RAY</span>
+            <h1>Audit your wallet's real exit cost.<br><em>Catch unpriced traps &amp; rug risk.</em></h1>
+            <p>Read-only inspection using CoinGecko wallet balances &amp; PnL, RugCheck LP/authority checks, and live Jupiter sell-side quotes. Never requests a transaction signature.</p>
+          </div>
+        </div>
+
+        <div class="wallet-bar">
+          <div class="wallet-input-group">
+            <input id="walletAddressInput" type="text" placeholder="Paste any Solana wallet address (base58)" spellcheck="false">
+            <button id="walletScanBtn" class="primary-button" type="button">Inspect Wallet</button>
+            <button id="phantomConnectBtn" class="secondary-button" type="button">Connect Phantom (Read-Only)</button>
+          </div>
+          <div class="wallet-presets">
+            <span>Real Solana trader presets:</span>
+            <button type="button" class="strategy-preset" data-preset-wallet="6QJzieMYfp7yr3EdrePaQoG3Ghxs2wM98xSLRu8Xh56U">Memecoin Whale</button>
+            <button type="button" class="strategy-preset" data-preset-wallet="4gtnFprfzM2CRtRZeh8BuscNFTKvkvF4Cfzb1uneuAJs">xStocks Trader</button>
+            <button type="button" class="strategy-preset" data-preset-wallet="E9LBfA9FkqXnNF86WqN4fQJmDNUEevJruvGUJ1tPDA8E">Stocks &amp; Stables</button>
+          </div>
+        </div>
+
+        <div id="walletContent" class="wallet-content"></div>
+      </section>
+
+      <!-- VIEW 4: SOLANA RWA SPREAD DESK -->
+      <section id="view-rwa" class="view-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <span class="section-index">05 / SOLANA RWA SPREAD &amp; EXECUTION DESK</span>
+            <h1>Tokenized equities &amp; gold on Solana.<br><em>DEX pool spread vs reference price.</em></h1>
+            <p>Maps CoinGecko RWA issuers with Solana mints, measures DEX pool price deviation against CoinGecko aggregate reference prices, and probes live Jupiter execution friction.</p>
+          </div>
+        </div>
+
+        <div id="rwaContent"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="brand small"><span class="brand-mark">LT</span><span>LongTail<span class="brand-dim"> Radar v2</span></span></div>
+      <span>Read-only Solana risk &amp; sizing terminal · No trades are executed</span>
+      <a href="https://www.coingecko.com" target="_blank" rel="noopener noreferrer">Market &amp; on-chain data provided by CoinGecko ↗</a>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
