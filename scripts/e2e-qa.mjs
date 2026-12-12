@@ -435,20 +435,20 @@ async function runSuite() {
 
     // ========== SUITE 2: SCANNER NEW-TAB ISOLATION & STANDALONE TEARSHEET ==========
     console.log("\n[Suite 2] Scanner row click -> New Tab Isolation & Tearsheet");
-    const targetsBefore = await getTargets();
+    const targetsBefore = (await getTargets()).filter((t) => t.type === "page");
     await page.clickReal("#scannerRows tr a.row-arrow-link");
     await sleep(900);
-    const targetsAfter = await getTargets();
+    const targetsAfter = (await getTargets()).filter((t) => t.type === "page");
     const scannerStillOnList = await page.evalJs(`return {
       tearsheetHidden: document.querySelector("#tearsheetPanel").hidden,
       scannerVisible: !document.querySelector("#view-scanner").hidden,
       search: window.location.search,
     };`);
 
-    assert(targetsAfter.length === targetsBefore.length + 1, `Clicking row opened 1 new tab (${targetsBefore.length} -> ${targetsAfter.length})`);
+    const newTarget = targetsAfter.find((t) => !targetsBefore.some((old) => old.id === t.id));
+    assert(targetsAfter.length === targetsBefore.length + 1 && Boolean(newTarget), `Clicking row opened 1 new page tab (${targetsBefore.length} -> ${targetsAfter.length})`);
     assert(scannerStillOnList.tearsheetHidden && scannerStillOnList.scannerVisible && !scannerStillOnList.search.includes("view=token"), "Original Scanner tab stayed on Scanner list untouched", JSON.stringify(scannerStillOnList));
 
-    const newTarget = targetsAfter.find((t) => !targetsBefore.some((old) => old.id === t.id) && t.type === "page");
     assert(Boolean(newTarget?.url?.includes("view=token")), `New tab URL contains ?view=token (${newTarget?.url})`);
 
     if (newTarget?.webSocketDebuggerUrl) {

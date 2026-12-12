@@ -1,0 +1,13 @@
+{
+  "name": "longtail-radar",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-04-01",
+  "build": {
+    "command": "node -e \"const fs=require('fs');fs.mkdirSync('site/lib',{recursive:true});fs.copyFileSync('lib/scoring.mjs','site/lib/scoring.mjs');\""
+  },
+  "assets": {
+    "directory": "./site",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  }
+}
