@@ -98,7 +98,10 @@
             <button class="tab" data-verdict="CAUTION">Caution <span id="tabCautionCount">0</span></button>
             <button class="tab" data-verdict="BLOCKED">Blocked Traps <span id="tabBlockedCount">0</span></button>
           </div>
-          <label class="search-wrap"><span>⌕</span><input id="searchInput" type="search" placeholder="Search symbol, name, mint, DEX…" autocomplete="off"></label>
+          <div class="search-cluster">
+            <label class="search-wrap"><span>⌕</span><input id="searchInput" type="search" placeholder="Filter or paste ANY Solana CA / Pool / Symbol + Enter…" autocomplete="off"></label>
+            <button id="onchainSearchBtn" class="secondary-button search-go-btn" type="button" title="Search across all Solana DEX pools via CoinGecko On-Chain Search">On-Chain ↵</button>
+          </div>
           <select id="networkSelect" aria-label="Network focus">
             <option value="solana" selected>Solana (Default)</option>
             <option value="solana,base,eth,arbitrum,bsc">Cross-chain (+Solana)</option>
@@ -159,10 +162,16 @@
           </details>
         </div>
 
+        <div id="onchainSearchBanner" class="lookup-banner" hidden>
+          <span id="onchainSearchText"></span>
+          <button id="clearOnchainSearchBtn" class="icon-button" type="button">← Back to Discovery Feed</button>
+        </div>
+
         <div class="table-wrap">
           <table class="asset-table">
             <thead>
               <tr>
+                <th class="cmp-col" title="Select 2–3 pools to compare side-by-side">⚖</th>
                 <th>ASSET / POOL</th>
                 <th>VERDICT &amp; GATES</th>
                 <th>LIQUIDITY · LIQ/FDV</th>
@@ -176,7 +185,10 @@
           </table>
           <div id="scannerEmpty" class="empty-state" hidden>
             <strong>No candidates match your current filters</strong>
-            <p>Lower the liquidity floor or switch to the All tab to inspect blocked traps.</p>
+            <p>Lower the liquidity floor, switch to the All tab to inspect blocked traps, or search globally across all Solana pools.</p>
+            <div id="emptyOnchainAction" style="margin-top:12px" hidden>
+              <button id="emptyOnchainLookupBtn" class="primary-button" type="button">🔎 Search Live Across All Solana Pools</button>
+            </div>
           </div>
         </div>
         <div class="table-footer">
@@ -195,6 +207,7 @@
           </div>
           <div class="tearsheet-actions">
             <div id="tsLinks" class="external-links"></div>
+            <button id="tsExportMemoBtn" class="icon-button" type="button" title="Download &amp; copy structured Markdown due-diligence memo">⇩ Risk Memo</button>
             <button id="tsCopyLinkBtn" class="icon-button" type="button">⧉ Copy Link</button>
             <button id="tsBackBtn" class="icon-button" type="button">← Back to Scanner</button>
           </div>
@@ -239,6 +252,7 @@
           <div class="wallet-presets">
             <span>Real Solana trader presets:</span>
             <button type="button" class="strategy-preset" data-preset-wallet="6QJzieMYfp7yr3EdrePaQoG3Ghxs2wM98xSLRu8Xh56U">Memecoin Whale</button>
+            <button type="button" class="strategy-preset" data-preset-wallet="HTrFmqRmtwtYx1GvHtikzmke1kxpnuyiz7JaVYrAtJsF">Active DEX Trader</button>
             <button type="button" class="strategy-preset" data-preset-wallet="4gtnFprfzM2CRtRZeh8BuscNFTKvkvF4Cfzb1uneuAJs">xStocks Trader</button>
             <button type="button" class="strategy-preset" data-preset-wallet="E9LBfA9FkqXnNF86WqN4fQJmDNUEevJruvGUJ1tPDA8E">Stocks &amp; Stables</button>
           </div>
@@ -266,6 +280,28 @@
       <span>Read-only Solana risk &amp; sizing terminal · No trades are executed</span>
       <a href="https://www.coingecko.com" target="_blank" rel="noopener noreferrer">Market &amp; on-chain data provided by CoinGecko ↗</a>
     </footer>
+  </div>
+
+  <div id="compareDock" class="compare-dock" hidden>
+    <div class="compare-dock-chips" id="compareDockChips"></div>
+    <div class="compare-dock-actions">
+      <span id="compareDockCount" class="mono">0/3</span>
+      <button id="compareOpenBtn" class="primary-button" type="button">⚡ Compare Side-by-Side</button>
+      <button id="compareClearBtn" class="icon-button" type="button">Clear</button>
+    </div>
+  </div>
+
+  <div id="compareModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="compareModalTitle">
+      <div class="modal-head">
+        <div>
+          <span class="section-index">SIDE-BY-SIDE EXECUTION BATTLE CARD</span>
+          <h2 id="compareModalTitle">Pre-Trade Comparison Matrix</h2>
+        </div>
+        <button id="compareCloseBtn" class="icon-button" type="button">✕ Close</button>
+      </div>
+      <div id="compareModalBody" class="modal-body"></div>
+    </div>
   </div>
 
   <div id="toast" class="toast" role="status"></div>

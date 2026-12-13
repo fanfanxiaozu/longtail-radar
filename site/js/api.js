@@ -8,8 +8,9 @@ export const shortAddr = (s = "") => (s.length > 12 ? `${s.slice(0, 5)}…${s.sl
 
 export function renderTokenIcon(imageUrl, symbol = "?") {
   const initials = String(symbol || "?").replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
-  if (imageUrl && !/missing\.png/i.test(imageUrl)) {
-    return `<span class="asset-icon-initials">${esc(initials)}</span><img src="${esc(imageUrl)}" data-fallback="${esc(initials)}" alt="" decoding="async">`;
+  const img = String(imageUrl || "");
+  if (/^https?:\/\//i.test(img) && !/missing(_[a-z]+)?\.png/i.test(img)) {
+    return `<span class="asset-icon-initials">${esc(initials)}</span><img src="${esc(img)}" data-fallback="${esc(initials)}" alt="" decoding="async">`;
   }
   return `<span class="asset-icon-initials">${esc(initials)}</span>`;
 }

@@ -3,7 +3,7 @@ import { initScanner } from "./scanner.js";
 import { initAudit } from "./audit.js";
 import { initWallet } from "./wallet.js";
 import { initRwa } from "./rwa.js";
-import { openTearsheet, closeTearsheet } from "./tearsheet.js";
+import { openTearsheet, closeTearsheet, exportCurrentRiskMemo } from "./tearsheet.js";
 import { PROFILES } from "/lib/scoring.mjs";
 
 const DEFAULT_TITLE = "LongTail Radar — Solana Pre-Trade Risk & Execution Terminal";
@@ -104,24 +104,28 @@ async function bootstrap() {
     onOpenToken: (asset, url) => openTokenStandalone(asset, url),
   });
 
-  function switchView(view) {
+  function switchView(view, opts = {}) {
     closeTearsheet();
     appState.view = view;
     appState.currentTokenTarget = null;
     document.title = DEFAULT_TITLE;
-    if (window.location.search.includes("view=token")) {
+    if (window.location.search.includes("view=") && !opts.keepQuery) {
       try { window.history.pushState({ view }, "", "/"); } catch {}
     }
     $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     $$(".view-panel").forEach((p) => {
       p.hidden = p.id !== `view-${view}`;
     });
+    scanner.syncCompareDock?.();
     if (view === "scanner" && !appState.scannerLoaded) {
       appState.scannerLoaded = true;
       scanner.refreshScanner();
     }
     if (view === "audit") audit.loadAudit();
-    if (view === "wallet") wallet.ensureLoaded();
+    if (view === "wallet") {
+      if (opts.walletAddress) wallet.inspectWallet(opts.walletAddress);
+      else wallet.ensureLoaded();
+    }
     if (view === "rwa") rwa.loadRwa();
   }
 
@@ -135,6 +139,7 @@ async function bootstrap() {
     })
   );
   $("#tsBackBtn")?.addEventListener("click", () => switchView("scanner"));
+  $("#tsExportMemoBtn")?.addEventListener("click", () => exportCurrentRiskMemo());
   $("#tsCopyLinkBtn")?.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -167,6 +172,8 @@ async function bootstrap() {
         pool: p.get("pool") || "",
         demoId: p.get("demoId") || "",
       });
+    } else if (p.get("view") === "wallet" && p.get("address")) {
+      switchView("wallet", { keepQuery: true, walletAddress: p.get("address") });
     } else {
       switchView("scanner");
     }
@@ -187,6 +194,8 @@ async function bootstrap() {
       pool: params.get("pool") || "",
       demoId: params.get("demoId") || "",
     });
+  } else if (params.get("view") === "wallet" && params.get("address")) {
+    switchView("wallet", { keepQuery: true, walletAddress: params.get("address") });
   } else {
     appState.scannerLoaded = true;
     await scanner.refreshScanner();

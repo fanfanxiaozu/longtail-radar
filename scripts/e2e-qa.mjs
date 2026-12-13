@@ -319,7 +319,7 @@ async function runSuite() {
         badStrings, brokenImgs, failedLazyOrUnloadedVisible, overflowX, sparkMismatch,
         passSlippageContradiction: [...document.querySelectorAll("#scannerRows tr")].filter((tr) => {
           const pill = tr.querySelector(".verdict-pill")?.textContent?.trim();
-          const sub = tr.querySelector("td:nth-child(2) .cell-sub")?.textContent || "";
+          const sub = tr.querySelector(".verdict-cell .cell-sub")?.textContent || "";
           return pill === "PASS" && sub.includes("Slippage");
         }).length,
         firstSymbol: document.querySelector("#scannerRows tr .asset-name strong i")?.textContent || ""
@@ -376,10 +376,62 @@ async function runSuite() {
     }
     await page.inputValue("#searchInput", "__nonexistent_xyz_999__", "input");
     await sleep(100);
-    const emptySearch = await page.evalJs(`return { rows: document.querySelectorAll("#scannerRows tr").length, empty: !document.querySelector("#scannerEmpty").hidden };`);
-    assert(emptySearch.rows === 0 && emptySearch.empty, "Search non-existent shows empty state");
+    const emptySearch = await page.evalJs(`return { rows: document.querySelectorAll("#scannerRows tr").length, empty: !document.querySelector("#scannerEmpty").hidden, onchainBtn: !document.querySelector("#emptyOnchainAction").hidden };`);
+    assert(emptySearch.rows === 0 && emptySearch.empty && emptySearch.onchainBtn, "Search non-existent shows empty state + On-Chain Lookup CTA");
     await page.inputValue("#searchInput", "", "input");
     await sleep(100);
+
+    // Feature 1: Global Solana On-Chain Search (Keyword + Mint CA)
+    await page.inputValue("#searchInput", "BONK", "input");
+    await page.click("#onchainSearchBtn");
+    await page.waitFor(`!document.querySelector("#onchainSearchBanner").hidden && document.querySelectorAll("#scannerRows tr").length > 0 && !(document.querySelector("#onchainSearchBtn")?.disabled)`, 35000);
+    const onchainKeyword = await page.evalJs(`return {
+      banner: document.querySelector("#onchainSearchText")?.textContent || "",
+      rows: document.querySelectorAll("#scannerRows tr").length,
+      text: document.querySelector("#scannerRows")?.innerText || "",
+    };`);
+    assert(onchainKeyword.rows > 0 && /bonk/i.test(onchainKeyword.text) && !onchainKeyword.text.includes("NaN") && !onchainKeyword.text.includes("undefined"), `On-Chain Search 'BONK' returns ${onchainKeyword.rows} live pools (${onchainKeyword.banner})`);
+
+    // Test direct Mint CA lookup (BONK mint: DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263)
+    await page.click("#clearOnchainSearchBtn");
+    await sleep(100);
+    await page.inputValue("#searchInput", "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", "input");
+    await page.waitFor(`!document.querySelector("#onchainSearchBanner").hidden && document.querySelectorAll("#scannerRows tr").length > 0`, 35000);
+    const onchainMint = await page.evalJs(`return {
+      banner: document.querySelector("#onchainSearchText")?.textContent || "",
+      rows: document.querySelectorAll("#scannerRows tr").length,
+    };`);
+    assert(onchainMint.banner.includes("mint") && onchainMint.rows > 0, `Auto-paste Solana Mint CA resolves via CoinGecko mint lookup (${onchainMint.banner})`);
+    await page.click("#clearOnchainSearchBtn");
+    await sleep(150);
+    const restoredCount = await page.evalJs(`return { bannerHidden: document.querySelector("#onchainSearchBanner").hidden, rows: document.querySelectorAll("#scannerRows tr").length };`);
+    assert(restoredCount.bannerHidden && restoredCount.rows > 0, `Clearing On-Chain Lookup restores discovery feed (${restoredCount.rows} rows)`);
+
+    // Feature 5A: Side-by-Side Compare Battle Card
+    await page.evalJs(`
+      const cbs = [...document.querySelectorAll("#scannerRows input.cmp-check")].slice(0, 2);
+      cbs.forEach((cb) => cb.click());
+    `);
+    await sleep(150);
+    const dockState = await page.evalJs(`return {
+      dockHidden: document.querySelector("#compareDock").hidden,
+      count: document.querySelector("#compareDockCount")?.textContent || "",
+      openDisabled: document.querySelector("#compareOpenBtn")?.disabled,
+      tearsheetHidden: document.querySelector("#tearsheetPanel").hidden,
+    };`);
+    assert(!dockState.dockHidden && dockState.count === "2/3" && !dockState.openDisabled && dockState.tearsheetHidden, "Selecting 2 compare checkboxes opens floating Compare Dock without hijacking page", JSON.stringify(dockState));
+
+    await page.click("#compareOpenBtn");
+    await page.waitFor(`!document.querySelector("#compareModal").hidden && Boolean(document.querySelector("#compareModalBody .cmp-table"))`, 45000);
+    const cmpState = await page.evalJs(`return {
+      cols: document.querySelectorAll("#compareModalBody .cmp-table thead th").length,
+      text: document.querySelector("#compareModalBody").innerText,
+    };`);
+    assert(cmpState.cols >= 3 && !cmpState.text.includes("NaN") && !cmpState.text.includes("undefined"), `Compare Battle Card displays matrix cleanly (${cmpState.cols - 1} tokens)`);
+    await page.click("#compareCloseBtn");
+    await page.click("#compareClearBtn");
+    await sleep(100);
+    assert(await page.evalJs(`return document.querySelector("#compareModal").hidden && document.querySelector("#compareDock").hidden;`), "Compare modal and dock close & clear cleanly");
 
     // Sort select options
     for (const sortVal of ["quality", "liquidity", "volume", "newest", "verdict"]) {
@@ -461,25 +513,55 @@ async function runSuite() {
         title: document.querySelector("#tsTitle")?.textContent || "",
         gates: document.querySelectorAll(".gate-item").length,
         ladderRows: document.querySelectorAll(".ladder-row").length,
-        ohlcvSvg: Boolean(document.querySelector("#tsOhlcvChart svg")),
+        ohlcvSvg: Boolean(document.querySelector("#tsOhlcvChart svg.ohlcv-svg")),
+        ohlcvCandles: document.querySelectorAll("#tsOhlcvChart .ohlc-candle").length,
+        ohlcvVols: document.querySelectorAll("#tsOhlcvChart .ohlc-vol").length,
         holdersSvg: Boolean(document.querySelector("#tsHoldersChart svg")),
+        tradeTape: Boolean(document.querySelector("#tsTradeTape")),
+        tradeRows: document.querySelectorAll("#tsTradeTape .tape-table tbody tr").length,
+        xrayLinks: document.querySelectorAll("a.xray-jump-link").length,
         bodyText: document.body.innerText,
         overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       };`);
       assert(!tsCheck.title.includes("Loading token"), `Tearsheet title loaded: ${tsCheck.title}`);
       assert(tsCheck.gates === 6, `Tearsheet renders 6 gates (${tsCheck.gates})`);
+      assert(tsCheck.ohlcvCandles >= 2, `Tearsheet renders true OHLC candlesticks (${tsCheck.ohlcvCandles} candles, ${tsCheck.ohlcvVols} vol bars)`);
+      assert(tsCheck.tradeTape && tsCheck.tradeRows > 0 && tsCheck.xrayLinks > 0, `Live Trade Tape rendered ${tsCheck.tradeRows} swaps & ${tsCheck.xrayLinks} X-Ray wallet links`);
       assert(!tsCheck.bodyText.includes("NaN") && !tsCheck.bodyText.includes("undefined") && !tsCheck.bodyText.includes("Jupiter HTTP"), "Zero NaN/undefined/raw JSON in Tearsheet");
       assert(tsCheck.overflowX <= 2, `Tearsheet zero horizontal overflow (${tsCheck.overflowX}px)`);
 
-      // Test interactive chart hover tooltips if SVGs mounted
+      // Test interactive chart hover tooltips & 15m/5m/1h timeframe switcher
       if (tsCheck.ohlcvSvg) {
-        await tsPage.hoverElement("#tsOhlcvChart svg");
-        assert(true, "Hovered OHLCV interactive chart without runtime error");
+        await tsPage.hoverElement("#tsOhlcvChart svg.ohlcv-svg");
+        const tipVisible = await tsPage.evalJs(`return !document.querySelector("#tsOhlcvChart .chart-tooltip")?.hidden && (document.querySelector("#tsOhlcvChart .chart-tooltip")?.textContent || "").includes("Vol");`);
+        assert(tipVisible, "Hovered OHLC candlestick chart shows O/H/L/C + Vol tooltip");
+
+        const hasTf15 = await tsPage.evalJs(`return Boolean(document.querySelector('.tf-btn[data-tf="15m"]:not([disabled])'));`);
+        if (hasTf15) {
+          await tsPage.click('.tf-btn[data-tf="15m"]');
+          await tsPage.waitFor(`(document.querySelector("#tsOhlcvSub")?.textContent || "").includes("/ohlcv/minute") && document.querySelectorAll("#tsOhlcvChart .ohlc-candle").length >= 2`, 25000);
+          assert(true, "Timeframe switcher loads 15m minute candlesticks via /api/pool/.../ohlcv");
+          await tsPage.click('.tf-btn[data-tf="5m"]');
+          await tsPage.waitFor(`(document.querySelector("#tsOhlcvSub")?.textContent || "").includes("/ohlcv/minute")`, 25000);
+          await tsPage.click('.tf-btn[data-tf="1h"]');
+          await tsPage.waitFor(`(document.querySelector("#tsOhlcvSub")?.textContent || "").includes("/ohlcv/hour")`, 25000);
+          assert(true, "Timeframe switcher switches across 5m and back to 1h cleanly");
+        }
       }
       if (tsCheck.holdersSvg) {
         await tsPage.hoverElement("#tsHoldersChart svg");
         assert(true, "Hovered 7-Day Holders chart without runtime error");
       }
+
+      // Export Risk Memo button
+      await tsPage.click("#tsExportMemoBtn");
+      await sleep(200);
+      const memoCheck = await tsPage.evalJs(`return {
+        len: (window.__lastExportedMemo || "").length,
+        hasGates: (window.__lastExportedMemo || "").includes("6-Gate"),
+        hasJup: (window.__lastExportedMemo || "").includes("Jupiter"),
+      };`);
+      assert(memoCheck.len > 200 && memoCheck.hasGates && memoCheck.hasJup, `Export Risk Memo generated ${memoCheck.len}-char Markdown report`);
 
       // Custom Re-probe Jupiter (test edge case with $400 < $500!)
       await tsPage.inputValue("#tsCustomSize", "400", "input");
@@ -538,10 +620,25 @@ async function runSuite() {
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };`);
     assert(w1.rows > 0, `Memecoin Whale preset rendered ${w1.rows} rows`);
+    assert(w1.text.includes("NET REALIZABLE CASH-OUT"), "Wallet X-Ray displays NET REALIZABLE CASH-OUT KPI");
     assert(!w1.text.includes("Jupiter HTTP 400") && !w1.text.includes("NO_ROUTES_FOUND") && !w1.text.includes("TOKEN_NOT_TRADABLE"), "Wallet X-Ray shows clean error explanations instead of raw Jupiter HTTP JSON");
     assert(w1.brokenImgs === 0, "Wallet X-Ray zero broken images");
     assert(w1.overflowX <= 2, `Wallet X-Ray zero horizontal overflow (${w1.overflowX}px)`);
+
+    // Active DEX Trader preset (real non-zero CoinGecko PnL!)
+    await page.click('[data-preset-wallet="HTrFmqRmtwtYx1GvHtikzmke1kxpnuyiz7JaVYrAtJsF"]');
+    await page.waitFor(`document.querySelector("#walletContent .table-footer")?.textContent.includes("HTrFm")`, 45000);
+    const activeTraderText = await page.evalJs(`return document.querySelector("#walletContent")?.innerText || "";`);
+    assert(activeTraderText.includes("DEX REALIZED PNL") && !activeTraderText.includes("Transfer / Cold") && activeTraderText.includes("$"), "Active DEX Trader preset displays real indexed CoinGecko PnL");
     await page.screenshot("e2e-wallet.png");
+
+    // Direct URL deep link /?view=wallet&address=...
+    const deepWalletTarget = await page.evalJs(`return true;`);
+    if (deepWalletTarget && sessions[1]) {
+      await sessions[1].send("Page.navigate", { url: `${BASE_URL}/?view=wallet&address=6QJzieMYfp7yr3EdrePaQoG3Ghxs2wM98xSLRu8Xh56U` });
+      await sessions[1].waitFor(`document.querySelector("#walletContent .table-footer")?.textContent.includes("6QJzi")`, 45000);
+      assert(true, "Direct /?view=wallet&address=... deep link loads Wallet X-Ray automatically");
+    }
 
     // Preset 2 -> rapid double switch -> verify final active preset wins!
     await page.click('[data-preset-wallet="4gtnFprfzM2CRtRZeh8BuscNFTKvkvF4Cfzb1uneuAJs"]');

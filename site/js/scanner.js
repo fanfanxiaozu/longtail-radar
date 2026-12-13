@@ -7,8 +7,29 @@ const VERDICT_RANK = { PASS: 0, CAUTION: 1, BLOCKED: 2 };
 
 export function initScanner(appState, { onOpenToken } = {}) {
   let discoverSeq = 0;
+  let searchSeq = 0;
+  let autoAddrTimer = null;
+  let onchainState = { active: false, loading: false, query: "", mode: "", results: [] };
+  const compareMap = new Map();
+
+  function allKnownAssets() {
+    return [...(onchainState.results || []), ...(appState.assets || [])];
+  }
+
+  function syncCompareEntries() {
+    const byId = new Map();
+    for (const a of appState.assets || []) byId.set(a.id, a);
+    for (const a of onchainState.results || []) byId.set(a.id, a);
+    for (const id of [...compareMap.keys()]) {
+      if (byId.has(id)) compareMap.set(id, byId.get(id));
+    }
+    renderCompareDock();
+  }
 
   function getFloorEligible() {
+    if (onchainState.active) {
+      return onchainState.results || [];
+    }
     const q = appState.search.trim().toLowerCase();
     return (appState.assets || []).filter((a) => {
       if ((a.liquidity ?? 0) < appState.minLiquidity) return false;
@@ -37,9 +58,11 @@ export function initScanner(appState, { onOpenToken } = {}) {
     $("#kpiPass").textContent = eligible.filter((a) => a.verdict === "PASS").length;
     $("#kpiBlocked").textContent = eligible.filter((a) => a.verdict === "BLOCKED").length;
     $("#kpiUpdated").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    $("#kpiSource").textContent = appState.live
-      ? `${appState.feedsSucceeded || 4}/4 CoinGecko feeds · ${appState.networks}`
-      : "Illustrative sample snapshot";
+    $("#kpiSource").textContent = onchainState.active
+      ? `On-chain lookup (${onchainState.mode || "search"}) · ${appState.networks}`
+      : appState.live
+        ? `${appState.feedsSucceeded || 4}/4 CoinGecko feeds · ${appState.networks}`
+        : "Illustrative sample snapshot";
     $("#kpiMajorsHint").textContent = appState.majorsFilteredCount
       ? `${appState.majorsFilteredCount} major/stable pairs filtered out`
       : "Majors & stables filtered";
@@ -93,6 +116,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
 
         return `
           <tr data-id="${esc(a.id)}" class="${a.verdict === "BLOCKED" ? "row-blocked" : ""}">
+            <td class="cmp-col"><input type="checkbox" class="cmp-check" data-cmp-id="${esc(a.id)}" ${compareMap.has(a.id) ? "checked" : ""} aria-label="Select ${esc(a.symbol)} for comparison"></td>
             <td>
               <div class="asset-info">
                 <span class="asset-icon">${icon}</span>
@@ -102,7 +126,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
                 </span>
               </div>
             </td>
-            <td>
+            <td class="verdict-cell">
               <span class="verdict-pill ${esc(a.verdict)}">${esc(a.verdict)}</span>
               <span class="cell-sub ${reasonCls}">${esc(reason)}</span>
             </td>
@@ -135,12 +159,38 @@ export function initScanner(appState, { onOpenToken } = {}) {
 
     tbody.innerHTML = html;
     $("#scannerEmpty").hidden = rows.length > 0;
-    $("#scannerFooterCount").textContent = `Showing ${rows.length} of ${appState.assets.length} Solana-first candidates`;
+    const emptyAction = $("#emptyOnchainAction");
+    if (emptyAction) {
+      emptyAction.hidden = !(rows.length === 0 && !onchainState.active && appState.live && appState.search.trim().length >= 2);
+    }
+    const baseCount = onchainState.active ? onchainState.results.length : appState.assets.length;
+    $("#scannerFooterCount").textContent = onchainState.active
+      ? `Showing ${rows.length} of ${baseCount} on-chain search matches`
+      : `Showing ${rows.length} of ${baseCount} Solana-first candidates`;
+
+    $$("#scannerRows input.cmp-check").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        e.stopPropagation();
+        const id = cb.dataset.cmpId;
+        if (cb.checked) {
+          if (compareMap.size >= 3) {
+            cb.checked = false;
+            showToast("Select up to 3 tokens for side-by-side comparison");
+            return;
+          }
+          const found = allKnownAssets().find((x) => x.id === id);
+          if (found) compareMap.set(id, found);
+        } else {
+          compareMap.delete(id);
+        }
+        renderCompareDock();
+      });
+    });
 
     $$("#scannerRows tr").forEach((tr) => {
       tr.addEventListener("click", (e) => {
-        if (e.target.closest("a")) return;
-        const asset = appState.assets.find((x) => x.id === tr.dataset.id);
+        if (e.target.closest("a, input, label, button, .cmp-col")) return;
+        const asset = allKnownAssets().find((x) => x.id === tr.dataset.id);
         if (!asset) return;
         const url = buildTearsheetUrl(
           {
@@ -159,6 +209,213 @@ export function initScanner(appState, { onOpenToken } = {}) {
         }
       });
     });
+    renderCompareDock();
+  }
+
+  function renderCompareDock() {
+    const dock = $("#compareDock");
+    if (!dock) return;
+    if (compareMap.size === 0 || appState.view !== "scanner") {
+      dock.hidden = true;
+      return;
+    }
+    dock.hidden = false;
+    const chipsEl = $("#compareDockChips");
+    if (chipsEl) {
+      chipsEl.innerHTML = [...compareMap.values()]
+        .map(
+          (a) =>
+            `<span class="cmp-chip">${esc(a.symbol || "?")} <span class="verdict-pill ${esc(a.verdict)}" style="padding:1px 5px;font-size:9px">${esc(a.verdict)}</span><button type="button" data-rm-cmp="${esc(a.id)}" aria-label="Remove ${esc(a.symbol)}">×</button></span>`
+        )
+        .join("");
+      $$("[data-rm-cmp]", chipsEl).forEach((btn) =>
+        btn.addEventListener("click", () => {
+          compareMap.delete(btn.dataset.rmCmp);
+          applyAndRender();
+        })
+      );
+    }
+    const countEl = $("#compareDockCount");
+    if (countEl) countEl.textContent = `${compareMap.size}/3`;
+    const openBtn = $("#compareOpenBtn");
+    if (openBtn) {
+      openBtn.disabled = compareMap.size < 2;
+      openBtn.textContent = compareMap.size < 2 ? "Select 1 more pool" : "⚡ Compare Side-by-Side";
+    }
+  }
+
+  function gateCell(asset, gateId) {
+    const g = (asset.gates || []).find((x) => x.id === gateId);
+    if (!g) return `<span class="gate-badge unknown">n/a</span>`;
+    return `<span class="gate-badge ${esc(g.status)}">${esc(g.status)}</span><div class="cell-sub">${esc(g.detail || "")}</div>`;
+  }
+
+  function renderCompareTable(items) {
+    const modalBody = $("#compareModalBody");
+    if (!modalBody) return;
+    const eligibleWinners = items.filter((a) => a.verdict !== "BLOCKED");
+    const ranked = [...(eligibleWinners.length ? eligibleWinners : items)].sort(
+      (a, b) =>
+        (b.scores?.quality ?? 0) - (a.scores?.quality ?? 0) ||
+        (a.jupiter?.roundTripLossPct ?? 999) - (b.jupiter?.roundTripLossPct ?? 999)
+    );
+    const winner = eligibleWinners.length ? ranked[0] : null;
+    const winnerBanner = winner
+      ? `<div class="cmp-verdict-banner"><strong>Execution Desk Winner: ${esc(winner.name)} (${esc(winner.symbol)})</strong> — Verdict <span class="verdict-pill ${esc(winner.verdict)}">${esc(winner.verdict)}</span> · Quality <strong>${winner.scores?.quality ?? "—"}/100</strong>${winner.jupiter?.sellable && winner.jupiter.roundTripLossPct != null ? ` · Jupiter $${appState.tradeSize} RT cost <strong>${winner.jupiter.roundTripLossPct.toFixed(2)}%</strong>` : ""}</div>`
+      : `<div class="notice danger"><strong>All compared candidates failed hard anti-rug gates (BLOCKED).</strong> Avoid deploying capital to any of these pools.</div>`;
+
+    const headers = items
+      .map((a) => {
+        const isWin = winner && a.id === winner.id;
+        return `<th class="${isWin ? "cmp-winner" : ""}">${esc(a.name)} <i>(${esc(a.symbol)})</i>${isWin ? ` <span class="tag-mini" style="background:#173d2e;color:#34d399">BEST PICK</span>` : ""}</th>`;
+      })
+      .join("");
+
+    const metricRows = [
+      ["Verdict & Score", (a) => `<span class="verdict-pill ${esc(a.verdict)}">${esc(a.verdict)}</span> <span style="margin-left:6px"><strong>${a.scores?.quality ?? "—"}/100</strong></span>`],
+      ["Data Coverage", (a) => `${a.scores?.confidence ?? "—"}%`],
+      ["Pool Liquidity · Liq/FDV", (a) => `${fmtUsd(a.liquidity)} · ${a.liqToFdv != null ? `${(a.liqToFdv * 100).toFixed(1)}%` : "FDV n/a"}`],
+      [`Jupiter RT ($${appState.tradeSize})`, (a) => (a.jupiter?.probed ? (a.jupiter.sellable && a.jupiter.roundTripLossPct != null ? `<strong class="${a.jupiter.roundTripLossPct <= appState.maxSlippage ? "text-lime" : "text-amber"}">${a.jupiter.roundTripLossPct.toFixed(2)}%</strong>` : `<strong class="text-red">${esc(a.jupiter.error || "Unsellable")}</strong>`) : `<span class="text-muted">Not probed</span>`)],
+      ["1h / 6h / 24h Return", (a) => `${fmtPct(a.change1h)} / ${fmtPct(a.change6h)} / ${fmtPct(a.change24h)}`],
+      ["Wash Check (tx/wallet)", (a) => (a.txPerTrader1h != null ? `${a.txPerTrader1h.toFixed(1)} tx/w · ${a.uniqueBuyers1h ?? 0}B/${a.uniqueSellers1h ?? 0}S` : `${fmtNum(a.tx24h)} txns`)],
+      ["4 Pillars (D / V / R / SM)", (a) => `${a.scores?.demand ?? "—"} / ${a.scores?.valuation ?? "—"} / ${a.scores?.resilience ?? "—"} / ${a.scores?.smart ?? "—"}`],
+      ["G1 · Authorities & T22", (a) => gateCell(a, "G1")],
+      ["G2 · LP Lock & RugCheck", (a) => gateCell(a, "G2")],
+      ["G3 · Top-10 & Dev", (a) => gateCell(a, "G3")],
+      ["G5 · Liq/FDV Overhang", (a) => gateCell(a, "G5")],
+      ["G6 · Jupiter Exit", (a) => gateCell(a, "G6")],
+      [
+        "Open Full Audit",
+        (a) =>
+          `<a class="ext-link" href="${esc(buildTearsheetUrl({ network: a.network, mint: a.address, pool: a.pool, demoId: appState.live ? "" : a.id }, appState))}" target="_blank" rel="noopener noreferrer">Open Tearsheet ↗</a>`,
+      ],
+    ];
+
+    const bodyHtml = metricRows
+      .map(
+        ([label, fn]) => `
+        <tr>
+          <td class="cmp-metric-col">${esc(label)}</td>
+          ${items.map((a) => `<td class="${winner && a.id === winner.id ? "cmp-winner" : ""}">${fn(a)}</td>`).join("")}
+        </tr>`
+      )
+      .join("");
+
+    modalBody.innerHTML = `
+      ${winnerBanner}
+      <div class="table-wrap">
+        <table class="cmp-table">
+          <thead><tr><th class="cmp-metric-col">METRIC / HARD GATE</th>${headers}</tr></thead>
+          <tbody>${bodyHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  async function openCompareModal() {
+    const items = [...compareMap.values()];
+    if (items.length < 2) {
+      showToast("Select at least 2 pools to compare");
+      return;
+    }
+    const modal = $("#compareModal");
+    const modalBody = $("#compareModalBody");
+    if (!modal || !modalBody) return;
+    modal.hidden = false;
+
+    const needEnrich = appState.live && items.some((a) => !a.jupiter?.probed && a.network === "solana");
+    if (needEnrich) {
+      modalBody.innerHTML = `<div class="detail-loading"><span class="spinner"></span> Running live CoinGecko, RugCheck &amp; Jupiter comparison checks…</div>`;
+      try {
+        const res = await apiJson("/api/deep-scan", {
+          method: "POST",
+          body: JSON.stringify({
+            items,
+            tradeSize: appState.tradeSize,
+            maxSlippage: appState.maxSlippage,
+            weights: appState.weights,
+          }),
+        });
+        const byId = new Map((res.items || []).map((i) => [i.id, i]));
+        for (const [id, cur] of compareMap.entries()) {
+          if (byId.has(id)) compareMap.set(id, byId.get(id));
+        }
+        appState.assets = appState.assets.map((a) => byId.get(a.id) || a);
+        onchainState.results = onchainState.results.map((a) => byId.get(a.id) || a);
+        applyAndRender();
+      } catch (err) {
+        showToast(`Comparison enrichment partial: ${err.message}`);
+      }
+    }
+    renderCompareTable([...compareMap.values()]);
+  }
+
+  function clearOnchainSearch({ keepInput = false } = {}) {
+    searchSeq++;
+    clearTimeout(autoAddrTimer);
+    onchainState = { active: false, loading: false, query: "", mode: "", results: [] };
+    const banner = $("#onchainSearchBanner");
+    if (banner) banner.hidden = true;
+    if (!keepInput) {
+      appState.search = "";
+      const input = $("#searchInput");
+      if (input) input.value = "";
+    }
+    applyAndRender();
+  }
+
+  async function runOnchainSearch(rawQuery) {
+    const q = String(rawQuery || "").trim();
+    if (q.length < 2) {
+      showToast("Enter at least 2 characters, a symbol, or a Solana Mint/Pool CA");
+      return;
+    }
+    if (!appState.live) {
+      showToast("On-chain global lookup requires live CoinGecko API mode");
+      return;
+    }
+    const mySeq = ++searchSeq;
+    const btn = $("#onchainSearchBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Searching…";
+    }
+    try {
+      const qs = new URLSearchParams({
+        q,
+        networks: appState.networks,
+        tradeSize: String(appState.tradeSize),
+        maxSlippage: String(appState.maxSlippage),
+      }).toString();
+      const data = await apiJson(`/api/search?${qs}`);
+      if (mySeq !== searchSeq) return;
+      onchainState = {
+        active: true,
+        loading: false,
+        query: q,
+        mode: data.mode || "keyword",
+        results: data.assets || [],
+      };
+      appState.verdictFilter = "all";
+      $$(".verdict-tabs .tab").forEach((b) => b.classList.toggle("active", b.dataset.verdict === "all"));
+      const banner = $("#onchainSearchBanner");
+      const textEl = $("#onchainSearchText");
+      if (banner && textEl) {
+        banner.hidden = false;
+        textEl.textContent = `On-Chain Lookup (${onchainState.mode}): "${q}" — ${onchainState.results.length} pool${onchainState.results.length === 1 ? "" : "s"} scored via G1–G6 (local floor filters bypassed)`;
+      }
+      syncCompareEntries();
+      applyAndRender();
+      void hydrateTopSparklines(8, discoverSeq);
+    } catch (err) {
+      if (mySeq !== searchSeq) return;
+      showToast(`On-chain search failed: ${err.message}`);
+    } finally {
+      if (mySeq === searchSeq && btn) {
+        btn.disabled = false;
+        btn.textContent = "On-Chain ↵";
+      }
+    }
   }
 
   async function refreshScanner() {
@@ -167,6 +424,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
     const refreshBtn = $("#refreshBtn");
     refreshBtn.disabled = true;
     notice.hidden = true;
+    clearOnchainSearch({ keepInput: false });
     closeTearsheet();
 
     try {
@@ -245,7 +503,17 @@ export function initScanner(appState, { onOpenToken } = {}) {
         }
         return a;
       });
-      if (changed) applyAndRender();
+      onchainState.results = (onchainState.results || []).map((a) => {
+        if (map[a.id]) {
+          changed = true;
+          return { ...a, ohlcvCloses: map[a.id] };
+        }
+        return a;
+      });
+      if (changed) {
+        syncCompareEntries();
+        applyAndRender();
+      }
     } catch {
       // Multi-horizon real trajectory remains visible as fallback
     }
@@ -283,6 +551,8 @@ export function initScanner(appState, { onOpenToken } = {}) {
       if (seq !== discoverSeq) return;
       const byId = new Map((res.items || []).map((i) => [i.id, i]));
       appState.assets = appState.assets.map((a) => byId.get(a.id) || a);
+      onchainState.results = (onchainState.results || []).map((a) => byId.get(a.id) || a);
+      syncCompareEntries();
       applyAndRender();
       if (!silent) showToast(`Deep-scanned ${res.items?.length || 0} pools (CoinGecko + RugCheck + Jupiter)`);
     } catch (err) {
@@ -308,7 +578,49 @@ export function initScanner(appState, { onOpenToken } = {}) {
 
   $("#searchInput")?.addEventListener("input", (e) => {
     appState.search = e.target.value;
+    clearTimeout(autoAddrTimer);
+    if (!appState.search.trim() && onchainState.active) {
+      clearOnchainSearch({ keepInput: true });
+      return;
+    }
+    if (onchainState.active) {
+      onchainState = { active: false, loading: false, query: "", mode: "", results: [] };
+      const banner = $("#onchainSearchBanner");
+      if (banner) banner.hidden = true;
+    }
     applyAndRender();
+    const trimmed = appState.search.trim();
+    if (appState.live && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(trimmed) && getFloorEligible().length === 0) {
+      autoAddrTimer = setTimeout(() => {
+        if (appState.search.trim() === trimmed) void runOnchainSearch(trimmed);
+      }, 280);
+    }
+  });
+  $("#searchInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void runOnchainSearch(appState.search);
+    }
+  });
+  $("#onchainSearchBtn")?.addEventListener("click", () => void runOnchainSearch(appState.search));
+  $("#emptyOnchainLookupBtn")?.addEventListener("click", () => void runOnchainSearch(appState.search));
+  $("#clearOnchainSearchBtn")?.addEventListener("click", () => clearOnchainSearch());
+
+  $("#compareOpenBtn")?.addEventListener("click", () => void openCompareModal());
+  $("#compareClearBtn")?.addEventListener("click", () => {
+    compareMap.clear();
+    applyAndRender();
+  });
+  $("#compareCloseBtn")?.addEventListener("click", () => {
+    const m = $("#compareModal");
+    if (m) m.hidden = true;
+  });
+  $("#compareModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "compareModal") e.target.hidden = true;
+  });
+  window.addEventListener("keydown", (e) => {
+    const m = $("#compareModal");
+    if (e.key === "Escape" && m && !m.hidden) m.hidden = true;
   });
   $("#sortSelect")?.addEventListener("change", (e) => {
     appState.sort = e.target.value;
@@ -383,5 +695,5 @@ export function initScanner(appState, { onOpenToken } = {}) {
 
   $("#deepScanBtn")?.addEventListener("click", () => runDeepScan(8, { silent: false }));
 
-  return { refreshScanner, applyAndRender };
+  return { refreshScanner, applyAndRender, syncCompareDock: renderCompareDock };
 }

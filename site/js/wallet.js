@@ -22,6 +22,9 @@ export function initWallet(appState) {
     }
     const mySeq = ++walletSeq;
     $("#walletAddressInput").value = clean;
+    $$(".wallet-presets .strategy-preset").forEach((b) =>
+      b.classList.toggle("active", b.dataset.presetWallet === clean)
+    );
     out.innerHTML = `<div class="detail-loading"><span class="spinner"></span> Scanning Solana balances, PnL, RugCheck &amp; Jupiter exit liquidity…</div>`;
 
     try {
@@ -89,12 +92,18 @@ export function initWallet(appState) {
       })
       .join("");
 
+    const netCashOut = data.netRealizableValueUsd ?? Math.max(0, (data.totalValueUsd || 0) - (data.estLiquidationCostUsd || 0));
+    const trappedUsd = data.trappedUnsellableUsd || 0;
+    const pnlBlock = data.hasIndexedPnl
+      ? `<strong class="${(data.totalRealizedPnlUsd ?? 0) >= 0 ? "text-lime" : "text-red"}">${fmtUsd(data.totalRealizedPnlUsd)}</strong><small>Unrealized: ${fmtUsd(data.totalUnrealizedPnlUsd)} · ${data.indexedPnlTokensCount} tokens</small>`
+      : `<strong class="text-muted">Transfer / Cold</strong><small>No direct DEX swap cost-basis indexed</small>`;
+
     out.innerHTML = `
       <section class="metric-strip" style="margin-top:0">
-        <div><span class="metric-label">PRICED WALLET VALUE</span><strong>${fmtUsd(data.totalValueUsd)}</strong><small>${data.totalHoldings} holdings · ${data.unpricedSpamCount} unpriced spam hidden/flagged</small></div>
-        <div><span class="metric-label">HIGH-RISK EXPOSURE (BLOCKED)</span><strong class="${data.highRiskExposureUsd > 0 ? "text-red" : "text-lime"}">${fmtUsd(data.highRiskExposureUsd)}</strong><small>${riskPct.toFixed(1)}% of portfolio · ${data.highRiskCount} blocked tokens</small></div>
-        <div><span class="metric-label">EST. INSTANT EXIT SLIPPAGE</span><strong class="text-amber">${fmtUsd(data.estLiquidationCostUsd)}</strong><small>${liqCostPct.toFixed(2)}% across ${fmtUsd(data.checkedLongTailUsd)} routable · ${data.oversizedPositionsCount || 0} oversized</small></div>
-        <div><span class="metric-label">LIFETIME REALIZED PNL</span><strong class="${(data.totalRealizedPnlUsd ?? 0) >= 0 ? "text-lime" : "text-red"}">${fmtUsd(data.totalRealizedPnlUsd)}</strong><small>Unrealized: ${fmtUsd(data.totalUnrealizedPnlUsd)}</small></div>
+        <div><span class="metric-label">NET REALIZABLE CASH-OUT</span><strong class="text-lime">${fmtUsd(netCashOut)}</strong><small>Mark ${fmtUsd(data.totalValueUsd)} · -${fmtUsd(trappedUsd)} trapped · -${fmtUsd(data.estLiquidationCostUsd)} impact (${liqCostPct.toFixed(1)}%)</small></div>
+        <div><span class="metric-label">HIGH-RISK EXPOSURE (BLOCKED)</span><strong class="${data.highRiskExposureUsd > 0 ? "text-red" : "text-lime"}">${fmtUsd(data.highRiskExposureUsd)}</strong><small>${riskPct.toFixed(1)}% of portfolio · ${data.highRiskCount} blocked · ${data.unpricedSpamCount} unpriced spam</small></div>
+        <div><span class="metric-label">ROUTABLE LIQUIDATION SLIPPAGE</span><strong class="text-amber">${fmtUsd(data.estLiquidationCostUsd)}</strong><small>${liqCostPct.toFixed(2)}% across ${fmtUsd(data.checkedLongTailUsd)} routable · ${data.oversizedPositionsCount || 0} oversized</small></div>
+        <div><span class="metric-label">DEX REALIZED PNL</span>${pnlBlock}</div>
       </section>
 
       <div class="table-wrap">
@@ -148,6 +157,7 @@ export function initWallet(appState) {
 
   // Load default xStocks/meme preset silently if user switches to Wallet tab and content is empty
   return {
+    inspectWallet,
     ensureLoaded: () => {
       const out = $("#walletContent");
       if (out && !out.innerHTML.trim()) {

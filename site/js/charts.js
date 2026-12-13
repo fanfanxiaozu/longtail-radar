@@ -39,67 +39,129 @@ export function renderRealMiniTrend(asset) {
 }
 
 /**
- * Interactive 24h-48h hourly OHLCV close chart with high/low/drawdown labels & hover tooltip.
+ * Interactive OHLC Candlestick + Volume Histogram chart with crosshair & tooltip.
  */
-export function mountOhlcvChart(container, candles = []) {
+export function mountOhlcvChart(container, candles = [], opts = {}) {
   if (!container) return;
   if (!Array.isArray(candles) || candles.length < 2) {
-    container.innerHTML = `<p class="text-muted" style="font-size:12px">Hourly pool OHLCV candles unavailable for this pool.</p>`;
+    container.innerHTML = `<p class="text-muted" style="font-size:12px">OHLCV candles unavailable for this timeframe.</p>`;
     return;
   }
-  const closes = candles.map((c) => Number(c.close)).filter(Number.isFinite);
-  const lows = candles.map((c) => Number(c.low || c.close)).filter(Number.isFinite);
-  const highs = candles.map((c) => Number(c.high || c.close)).filter(Number.isFinite);
-  const min = Math.min(...lows, ...closes);
-  const max = Math.max(...highs, ...closes);
-  const range = max - min || 1;
-  const W = 680;
-  const H = 130;
 
-  let peak = closes[0];
-  let maxDd = 0;
-  for (const c of candles) {
-    if (c.high > peak) peak = c.high;
-    const dd = (c.low - peak) / peak;
-    if (dd < maxDd) maxDd = dd;
+  const normalized = candles
+    .map((c) => {
+      const close = Number(c.close);
+      const open = Number(c.open || close);
+      const high = Math.max(Number(c.high || close), open, close);
+      const low = Math.min(Number(c.low || close), open, close);
+      const vol = Math.max(0, Number(c.vol || 0));
+      return { ts: Number(c.ts), open, high, low, close, vol };
+    })
+    .filter((c) => Number.isFinite(c.ts) && Number.isFinite(c.close) && c.close > 0);
+
+  if (normalized.length < 2) {
+    container.innerHTML = `<p class="text-muted" style="font-size:12px">Insufficient OHLCV candles for chart.</p>`;
+    return;
   }
 
-  const pts = candles.map((c, i) => {
-    const x = (i / (candles.length - 1)) * (W - 12) + 6;
-    const y = H - 10 - ((c.close - min) / range) * (H - 22);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
+  const minLow = Math.min(...normalized.map((c) => c.low));
+  const maxHigh = Math.max(...normalized.map((c) => c.high));
+  const range = maxHigh - minLow || maxHigh * 0.01 || 1;
+  const maxVol = Math.max(0, ...normalized.map((c) => c.vol));
+  const totalVol = normalized.reduce((s, c) => s + c.vol, 0);
 
-  const firstTime = new Date(candles[0].ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const lastTime = new Date(candles[candles.length - 1].ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  let peak = normalized[0].high;
+  let maxDd = 0;
+  for (const c of normalized) {
+    if (c.high > peak) peak = c.high;
+    if (peak > 0) {
+      const dd = (c.low - peak) / peak;
+      if (dd < maxDd) maxDd = dd;
+    }
+  }
+
+  const W = 680;
+  const H = 176;
+  const padX = 10;
+  const priceTop = 8;
+  const priceBottom = 122;
+  const priceH = priceBottom - priceTop;
+  const volTop = 134;
+  const volBottom = 169;
+  const volH = volBottom - volTop;
+  const plotW = W - padX * 2;
+  const slotW = plotW / normalized.length;
+  const bodyW = Math.max(2.5, Math.min(11, slotW * 0.64));
+
+  const yPrice = (p) => priceBottom - ((p - minLow) / range) * priceH;
+
+  const glyphs = normalized
+    .map((c, i) => {
+      const cx = padX + (i + 0.5) * slotW;
+      const isUp = c.close >= c.open;
+      const color = isUp ? "#34d399" : "#fb7185";
+      const yH = yPrice(c.high);
+      const yL = yPrice(c.low);
+      const yO = yPrice(c.open);
+      const yC = yPrice(c.close);
+      const rectTop = Math.min(yO, yC);
+      const rectH = Math.max(1.8, Math.abs(yC - yO));
+
+      const vH = maxVol > 0 ? Math.max(c.vol > 0 ? 2 : 0, (c.vol / maxVol) * volH) : 0;
+      const vY = volBottom - vH;
+
+      return `
+        <line class="ohlc-wick" x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${color}" stroke-width="1.3"/>
+        <rect class="ohlc-candle" x="${(cx - bodyW / 2).toFixed(1)}" y="${rectTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${rectH.toFixed(1)}" rx="1" fill="${color}"/>
+        ${vH > 0 ? `<rect class="ohlc-vol" x="${(cx - bodyW / 2).toFixed(1)}" y="${vY.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${vH.toFixed(1)}" rx="1" fill="${color}" fill-opacity="0.34"/>` : ""}
+      `;
+    })
+    .join("");
+
+  const tf = opts.timeframe || "1h";
+  const fmtT = (ts) =>
+    new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const firstTime = fmtT(normalized[0].ts);
+  const lastTime = fmtT(normalized[normalized.length - 1].ts);
 
   container.innerHTML = `
     <div class="chart-box">
       <div class="chart-tooltip" hidden></div>
-      <svg class="sparkline-large" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-        <polyline points="${pts.join(" ")}" />
+      <svg class="ohlcv-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="${esc(tf)} OHLC candlestick and volume chart">
+        <line x1="${padX}" y1="128" x2="${W - padX}" y2="128" stroke="#1e2833" stroke-width="1"/>
+        ${glyphs}
+        <line class="ohlc-crosshair" x1="0" y1="6" x2="0" y2="${volBottom}" stroke="#93a3b0" stroke-width="1" stroke-dasharray="3 3" visibility="hidden"/>
       </svg>
       <div class="chart-axis">
-        <span>${esc(firstTime)} · Low ${fmtUsd(min)}</span>
-        <span>Max DD ${(maxDd * 100).toFixed(1)}% · High ${fmtUsd(max)}</span>
-        <span>${esc(lastTime)} · Last ${fmtUsd(closes[closes.length - 1])}</span>
+        <span>${esc(firstTime)} · Low ${fmtUsd(minLow)}</span>
+        <span>${normalized.length}×${esc(tf)} · Max DD ${(maxDd * 100).toFixed(1)}% · Vol ${fmtUsd(totalVol)}</span>
+        <span>${esc(lastTime)} · Last ${fmtUsd(normalized[normalized.length - 1].close)}</span>
       </div>
     </div>
   `;
 
-  const svg = container.querySelector("svg");
+  const svg = container.querySelector("svg.ohlcv-svg");
   const tip = container.querySelector(".chart-tooltip");
+  const crosshair = container.querySelector(".ohlc-crosshair");
   svg.addEventListener("mousemove", (e) => {
     const rect = svg.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const idx = Math.round(ratio * (candles.length - 1));
-    const c = candles[idx];
+    const idx = Math.min(normalized.length - 1, Math.max(0, Math.floor(ratio * normalized.length)));
+    const c = normalized[idx];
     if (!c) return;
-    const t = new Date(c.ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const cx = padX + (idx + 0.5) * slotW;
+    if (crosshair) {
+      crosshair.setAttribute("x1", cx.toFixed(1));
+      crosshair.setAttribute("x2", cx.toFixed(1));
+      crosshair.setAttribute("visibility", "visible");
+    }
     tip.hidden = false;
-    tip.textContent = `${t} · Close ${fmtUsd(c.close)}`;
+    tip.textContent = `${fmtT(c.ts)} · O ${fmtUsd(c.open)} H ${fmtUsd(c.high)} L ${fmtUsd(c.low)} C ${fmtUsd(c.close)} · Vol ${fmtUsd(c.vol)}`;
   });
-  svg.addEventListener("mouseleave", () => { tip.hidden = true; });
+  svg.addEventListener("mouseleave", () => {
+    tip.hidden = true;
+    if (crosshair) crosshair.setAttribute("visibility", "hidden");
+  });
 }
 
 /**
