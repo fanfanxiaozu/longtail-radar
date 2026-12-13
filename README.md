@@ -127,9 +127,9 @@ Open **<http://127.0.0.1:4173>**.
 
 ## Public Live Demo Deployment
 
-Ready-to-deploy configs are included for **Cloudflare Workers** ([wrangler.jsonc](wrangler.jsonc) + [worker/index.mjs](worker/index.mjs), zero credit card / phone verification), **Vercel** ([vercel.json](vercel.json) + [api/index.mjs](api/index.mjs)), [Render](render.yaml), and Docker ([Dockerfile](Dockerfile)):
+Ready-to-deploy configs are included for **Cloudflare Pages** ([functions/api/[[path]].js](functions/api/%5B%5Bpath%5D%5D.js) + [cf-build.mjs](scripts/cf-build.mjs), zero credit card / phone verification), **Vercel** ([vercel.json](vercel.json) + [api/index.mjs](api/index.mjs)), [Render](render.yaml), and Docker ([Dockerfile](Dockerfile)):
 
-- **Cloudflare Workers (Recommended):** Connect the GitHub repo in Cloudflare Workers & Pages (worker name `longtail-radar`), add secret `COINGECKO_API_KEY=<your_key>` under **Variables and Secrets**, and deploy.
+- **Cloudflare Pages (Recommended):** Create a **Pages** project connected to this GitHub repo (`fanfanxiaozu/longtail-radar`), set Build command `node scripts/cf-build.mjs`, Build output directory `site`, add `COINGECKO_API_KEY=<your_key>` under Environment Variables, and deploy.
 - **Vercel:** Import the GitHub repo in Vercel, add `COINGECKO_API_KEY=<your_key>` under Environment Variables, and deploy.
 - **Render / Docker:** Set `HOST=0.0.0.0` and `COINGECKO_API_KEY=<your_key>` as a secret environment variable on your hosting platform.
 - Never commit `.env` or expose `COINGECKO_API_KEY` in client files.
