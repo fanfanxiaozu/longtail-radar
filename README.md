@@ -4,7 +4,7 @@
 
 - **Hackathon:** Long Tail: a CoinGecko API Hackathon on Solana (1–15 Dec 2026)
 - **Track:** Trading & Financial Markets
-- **Live Demo:** _Add your deployed public URL here (e.g. Render / Railway / Fly.io)_
+- **Live Demo:** https://longtail-radar-ctj.pages.dev
 - **Demo Video (≤ 3 min):** _Add your public YouTube / Loom / X video link here_
 
 ---
