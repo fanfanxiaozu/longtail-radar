@@ -289,11 +289,25 @@ async function runSuite() {
 
     // ========== SUITE 1: SCANNER & ALL CONTROLS ==========
     console.log("\n[Suite 1] Scanner discovery, KPI consistency, controls & visual checks");
-    await page.waitFor(`
-      document.querySelectorAll("#scannerRows tr").length > 0 &&
-      document.querySelector("#modeBadge")?.textContent.includes("DATA") &&
-      !(document.querySelector("#deepScanBtn")?.disabled)
-    `, 90000);
+    try {
+      await page.waitFor(`
+        document.querySelectorAll("#scannerRows tr").length > 0 &&
+        document.querySelector("#modeBadge")?.textContent.includes("DATA") &&
+        !(document.querySelector("#deepScanBtn")?.disabled)
+      `, 90000);
+    } catch (err) {
+      const snap = await page.evalJs(`return {
+        rows: document.querySelectorAll("#scannerRows tr").length,
+        mode: document.querySelector("#modeBadge")?.textContent,
+        deepDisabled: document.querySelector("#deepScanBtn")?.disabled,
+        deepText: document.querySelector("#deepScanBtn")?.textContent,
+        notice: document.querySelector("#globalNotice")?.textContent,
+        loading: !document.querySelector("#scannerLoading")?.hidden,
+        rs: document.readyState,
+        exc: window.__e2eExc || null
+      };`).catch((e) => ({ evalErr: e.message }));
+      throw new Error(`${err.message} | DOM=${JSON.stringify(snap)}`);
+    }
     // Let background sparklines settle briefly
     await sleep(1500);
 
@@ -723,7 +737,7 @@ async function runSuite() {
 
     // Switch to Cross-Pool & RWA sub-tab
     await page.click('[data-arb-tab="cross"]');
-    await sleep(150);
+    await page.waitFor(`document.querySelector("#arbContent")?.innerText.includes("Solana Multi-DEX Pool Dislocations")`, 45000);
     const crossText = await page.evalJs(`return document.querySelector("#arbContent")?.innerText || "";`);
     assert(crossText.includes("Solana Multi-DEX Pool Dislocations") && !crossText.includes("NaN") && !crossText.includes("undefined"), "Arbitrage Cross-Pool & RWA sub-tab renders cleanly");
 

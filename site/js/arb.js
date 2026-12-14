@@ -59,14 +59,17 @@ function playAlertChime() {
 
 export function initArb(appState) {
   let arbSeq = 0;
-  let activeSubTab = "cex";
+  let crossSeq = 0;
   let cexFeeBps = 10;
   let alertMinPct = 0.5;
   let autoPollTimer = null;
   let soundEnabled = false;
+  let activeSubTab = "cex";
   let lastCexData = null;
   let lastCrossData = null;
   let loadedOnce = false;
+  let scanningCex = false;
+  let scanningCross = false;
 
   const seenMap = new Map();
   let ledger = loadLedger();
@@ -479,6 +482,42 @@ export function initArb(appState) {
     });
   }
 
+  async function loadCrossPool({ silent = false } = {}) {
+    if (!appState.live) return;
+    const mySeq = ++crossSeq;
+    scanningCross = true;
+    try {
+      const crossRes = await apiJson(`/api/arb/cross-pool?tradeSize=${appState.tradeSize}`);
+      if (mySeq !== crossSeq) return;
+      lastCrossData = crossRes;
+      syncAllPersistence();
+      if (activeSubTab === "cross" || !silent) render();
+      else {
+        syncSubtabCounts();
+        // Refresh KPI strip smoothly with updated Cross-Pool & RWA stats
+        render();
+      }
+    } catch (err) {
+      if (mySeq !== crossSeq) return;
+      if (activeSubTab === "cross") {
+        const out = $("#arbContent");
+        if (out) out.innerHTML = `${renderKpis()}<div class="notice danger">Cross-Pool scan failed: ${esc(err.message)}</div>`;
+      }
+    } finally {
+      if (mySeq === crossSeq) scanningCross = false;
+    }
+  }
+
+  function syncAllPersistence() {
+    const allTracked = [
+      ...(lastCexData?.opportunities || []).map((o) => ({ key: o.key, netPct: o.best?.netPct ?? null })),
+      ...(lastCrossData?.crossPoolOpps || []).map((o) => ({ key: o.key, netPct: o.netSpreadPct ?? null })),
+      ...(lastCrossData?.rwaArbOpps || []).map((o) => ({ key: o.key, netPct: o.netSpreadPct ?? null })),
+    ];
+    updatePersistence(allTracked);
+    return allTracked;
+  }
+
   async function loadArb({ silent = false } = {}) {
     const out = $("#arbContent");
     if (!out) return;
@@ -486,46 +525,45 @@ export function initArb(appState) {
       out.innerHTML = `<div class="notice">Arbitrage Desk requires live CoinGecko API mode (configured in <code>.env</code>).</div>`;
       return;
     }
+    if (silent && scanningCex) return;
     const mySeq = ++arbSeq;
+    scanningCex = true;
     const scanBtn = $("#arbScanBtn");
     if (scanBtn) {
       scanBtn.disabled = true;
       scanBtn.textContent = "⏳ Scanning…";
     }
     if (!silent && !loadedOnce) {
-      out.innerHTML = `<div class="detail-loading"><span class="spinner"></span> Scanning CEX–DEX tickers, multi-DEX pools, RWA spreads &amp; Jupiter quotes…</div>`;
+      out.innerHTML = `<div class="detail-loading"><span class="spinner"></span> Scanning CEX–DEX order-book spreads &amp; live Jupiter v1 execution quotes…</div>`;
     }
 
+    // Fire Cross-Pool & RWA in parallel in the background so CEX-DEX renders first without waiting
+    const bgCross = loadCrossPool({ silent: activeSubTab !== "cross" });
+
     try {
-      const [cexRes, crossRes] = await Promise.all([
-        apiJson(`/api/arb/cex-dex?tradeSize=${appState.tradeSize}&cexFeeBps=${cexFeeBps}`),
-        apiJson(`/api/arb/cross-pool?tradeSize=${appState.tradeSize}`),
-      ]);
+      const cexRes = await apiJson(`/api/arb/cex-dex?tradeSize=${appState.tradeSize}&cexFeeBps=${cexFeeBps}`);
       if (mySeq !== arbSeq) return;
       loadedOnce = true;
       lastCexData = cexRes;
-      lastCrossData = crossRes;
 
-      const allTracked = [
-        ...(cexRes.opportunities || []).map((o) => ({ key: o.key, netPct: o.best?.netPct ?? null })),
-        ...(crossRes.crossPoolOpps || []).map((o) => ({ key: o.key, netPct: o.netSpreadPct ?? null })),
-        ...(crossRes.rwaArbOpps || []).map((o) => ({ key: o.key, netPct: o.netSpreadPct ?? null })),
-      ];
-      updatePersistence(allTracked);
-
+      const allTracked = syncAllPersistence();
       const triggered = allTracked.some((x) => x.netPct != null && x.netPct >= alertMinPct);
       if (triggered && soundEnabled) playAlertChime();
 
       const tsEl = $("#arbLastUpdated");
       if (tsEl) tsEl.textContent = `Last scan ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
       render();
+      await bgCross;
     } catch (err) {
       if (mySeq !== arbSeq) return;
       out.innerHTML = `<div class="notice danger">Arbitrage scan failed: ${esc(err.message)}</div>`;
     } finally {
-      if (mySeq === arbSeq && scanBtn) {
-        scanBtn.disabled = false;
-        scanBtn.textContent = "↻ Scan Arb Now";
+      if (mySeq === arbSeq) {
+        scanningCex = false;
+        if (scanBtn) {
+          scanBtn.disabled = false;
+          scanBtn.textContent = "↻ Scan Arb Now";
+        }
       }
     }
   }
