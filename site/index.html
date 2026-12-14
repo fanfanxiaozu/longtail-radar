@@ -167,7 +167,7 @@
           <button id="clearOnchainSearchBtn" class="icon-button" type="button">← Back to Discovery Feed</button>
         </div>
 
-        <div class="table-wrap">
+        <div id="scannerTableWrap" class="table-wrap is-loading">
           <table class="asset-table">
             <thead>
               <tr>
@@ -183,6 +183,19 @@
             </thead>
             <tbody id="scannerRows"></tbody>
           </table>
+          <div id="scannerLoading" class="scanner-loading" role="status" aria-live="polite">
+            <div class="scanner-loading-head">
+              <span class="spinner"></span>
+              <span id="scannerLoadingText">Scanning 4 Solana CoinGecko feeds &amp; evaluating Hard Risk Gates G1–G6…</span>
+            </div>
+            <div class="skeleton-list" aria-hidden="true">
+              <div class="skeleton-row"><span class="sk-avatar"></span><span class="sk-line w-lg"></span><span class="sk-pill"></span><span class="sk-line w-sm"></span><span class="sk-line w-md"></span></div>
+              <div class="skeleton-row"><span class="sk-avatar"></span><span class="sk-line w-md"></span><span class="sk-pill"></span><span class="sk-line w-sm"></span><span class="sk-line w-lg"></span></div>
+              <div class="skeleton-row"><span class="sk-avatar"></span><span class="sk-line w-lg"></span><span class="sk-pill"></span><span class="sk-line w-md"></span><span class="sk-line w-sm"></span></div>
+              <div class="skeleton-row"><span class="sk-avatar"></span><span class="sk-line w-md"></span><span class="sk-pill"></span><span class="sk-line w-sm"></span><span class="sk-line w-md"></span></div>
+              <div class="skeleton-row"><span class="sk-avatar"></span><span class="sk-line w-lg"></span><span class="sk-pill"></span><span class="sk-line w-sm"></span><span class="sk-line w-lg"></span></div>
+            </div>
+          </div>
           <div id="scannerEmpty" class="empty-state" hidden>
             <strong>No candidates match your current filters</strong>
             <p>Lower the liquidity floor, switch to the All tab to inspect blocked traps, or search globally across all Solana pools.</p>

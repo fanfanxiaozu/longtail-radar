@@ -12,6 +12,21 @@ export function initScanner(appState, { onOpenToken } = {}) {
   let onchainState = { active: false, loading: false, query: "", mode: "", results: [] };
   const compareMap = new Map();
 
+  function setScannerLoading(active, text = "") {
+    const el = $("#scannerLoading");
+    const wrap = $("#scannerTableWrap");
+    if (el) el.hidden = !active;
+    if (wrap) wrap.classList.toggle("is-loading", Boolean(active));
+    if (text) {
+      const txtEl = $("#scannerLoadingText");
+      if (txtEl) txtEl.textContent = text;
+    }
+    if (active) {
+      const empty = $("#scannerEmpty");
+      if (empty) empty.hidden = true;
+    }
+  }
+
   function allKnownAssets() {
     return [...(onchainState.results || []), ...(appState.assets || [])];
   }
@@ -158,7 +173,8 @@ export function initScanner(appState, { onOpenToken } = {}) {
       .join("");
 
     tbody.innerHTML = html;
-    $("#scannerEmpty").hidden = rows.length > 0;
+    const isLoading = Boolean($("#scannerLoading") && !$("#scannerLoading").hidden);
+    $("#scannerEmpty").hidden = isLoading || rows.length > 0;
     const emptyAction = $("#emptyOnchainAction");
     if (emptyAction) {
       emptyAction.hidden = !(rows.length === 0 && !onchainState.active && appState.live && appState.search.trim().length >= 2);
@@ -376,6 +392,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
     }
     const mySeq = ++searchSeq;
     const btn = $("#onchainSearchBtn");
+    setScannerLoading(true, `Searching Solana on-chain pools for "${q}" & probing RugCheck + Jupiter…`);
     if (btn) {
       btn.disabled = true;
       btn.textContent = "Searching…";
@@ -404,6 +421,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
         banner.hidden = false;
         textEl.textContent = `On-Chain Lookup (${onchainState.mode}): "${q}" — ${onchainState.results.length} pool${onchainState.results.length === 1 ? "" : "s"} scored via G1–G6 (local floor filters bypassed)`;
       }
+      setScannerLoading(false);
       syncCompareEntries();
       applyAndRender();
       void hydrateTopSparklines(8, discoverSeq);
@@ -411,9 +429,12 @@ export function initScanner(appState, { onOpenToken } = {}) {
       if (mySeq !== searchSeq) return;
       showToast(`On-chain search failed: ${err.message}`);
     } finally {
-      if (mySeq === searchSeq && btn) {
-        btn.disabled = false;
-        btn.textContent = "On-Chain ↵";
+      if (mySeq === searchSeq) {
+        setScannerLoading(false);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "On-Chain ↵";
+        }
       }
     }
   }
@@ -425,6 +446,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
     refreshBtn.disabled = true;
     notice.hidden = true;
     clearOnchainSearch({ keepInput: false });
+    setScannerLoading(true, "Scanning Solana CoinGecko feeds & evaluating Hard Risk Gates G1–G6…");
     closeTearsheet();
 
     try {
@@ -443,6 +465,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
         notice.hidden = false;
         notice.className = "notice";
         notice.textContent = "Demo mode: showing illustrative sample data. Add COINGECKO_API_KEY in .env for live Solana discovery, RugCheck, and Jupiter quotes.";
+        setScannerLoading(false);
         applyAndRender();
         return;
       }
@@ -463,6 +486,7 @@ export function initScanner(appState, { onOpenToken } = {}) {
       appState.assets = data.assets || [];
       appState.feedsSucceeded = data.feedsSucceeded;
       appState.majorsFilteredCount = data.majorsFilteredCount || 0;
+      setScannerLoading(false);
       applyAndRender();
 
       // Auto-verify Top 6 visible Solana candidates + hydrate 24h OHLCV sparklines for top rows
@@ -473,11 +497,15 @@ export function initScanner(appState, { onOpenToken } = {}) {
       }
     } catch (err) {
       if (mySeq !== discoverSeq) return;
+      setScannerLoading(false);
       notice.hidden = false;
       notice.className = "notice danger";
       notice.textContent = `Discovery error: ${err.message}`;
     } finally {
-      if (mySeq === discoverSeq) refreshBtn.disabled = false;
+      if (mySeq === discoverSeq) {
+        setScannerLoading(false);
+        refreshBtn.disabled = false;
+      }
     }
   }
 
