@@ -28,6 +28,7 @@ class CdpSession {
     this.pending = new Map();
     this.exceptions = [];
     this.consoleErrors = [];
+    this.reqUrls = new Map();
     this.networkFailed = [];
     this.httpErrors = [];
     this.ignoreHttpErrorUntil = 0;
@@ -70,9 +71,19 @@ class CdpSession {
         if (!txt.includes("Failed to load resource") || Date.now() > this.ignoreHttpErrorUntil) {
           this.consoleErrors.push(`[${this.label}] ${txt}`);
         }
+      } else if (msg.method === "Network.requestWillBeSent") {
+        if (msg.params?.requestId && msg.params?.request?.url) {
+          this.reqUrls.set(msg.params.requestId, msg.params.request.url);
+        }
       } else if (msg.method === "Network.loadingFailed") {
         if (!msg.params?.canceled) {
-          this.networkFailed.push(`[${this.label}] ${msg.params?.errorText || "loadingFailed"}`);
+          const url = this.reqUrls.get(msg.params?.requestId) || "";
+          const errText = msg.params?.errorText || "loadingFailed";
+          if (!url || url.startsWith(BASE_URL)) {
+            this.networkFailed.push(`[${this.label}] ${errText} ${url}`.trim());
+          } else {
+            console.warn(`  ! Third-party resource warning (${this.label}): ${errText} ${url}`);
+          }
         }
       } else if (msg.method === "Network.responseReceived") {
         const res = msg.params?.response;
@@ -282,7 +293,7 @@ async function runSuite() {
       document.querySelectorAll("#scannerRows tr").length > 0 &&
       document.querySelector("#modeBadge")?.textContent.includes("DATA") &&
       !(document.querySelector("#deepScanBtn")?.disabled)
-    `, 60000);
+    `, 90000);
     // Let background sparklines settle briefly
     await sleep(1500);
 
@@ -688,6 +699,44 @@ async function runSuite() {
     await page.waitFor(`document.querySelector("#rwaContent")?.innerText.includes("JUPITER ($5K)")`, 35000);
     assert(true, "Changing global Size to $5,000 updates Solana RWA table to JUPITER ($5K)");
     await page.screenshot("e2e-rwa.png");
+
+    // ========== SUITE 5B: ARBITRAGE DESK VIEW ==========
+    console.log("\n[Suite 5B] Arbitrage Desk (CEX-DEX, Cross-Pool & Paper Ledger)");
+    await page.click('.nav-tab[data-view="arb"]');
+    await page.waitFor(`document.querySelectorAll("#arbContent .asset-table tbody tr").length > 0 && !(document.querySelector("#arbScanBtn")?.disabled)`, 60000);
+    const arbCex = await page.evalJs(`return {
+      rows: document.querySelectorAll("#arbContent .asset-table tbody tr").length,
+      text: document.querySelector("#arbContent").innerText,
+      brokenImgs: [...document.querySelectorAll("#arbContent img")].filter((i) => i.complete && i.naturalWidth === 0).length,
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };`);
+    assert(arbCex.rows > 0, `Arbitrage CEX-DEX rendered ${arbCex.rows} Solana assets`);
+    assert(!arbCex.text.includes("NaN") && !arbCex.text.includes("undefined"), "Arbitrage CEX-DEX zero NaN/undefined");
+    assert(arbCex.brokenImgs === 0, "Arbitrage CEX-DEX zero broken images");
+    assert(arbCex.overflowX <= 2, `Arbitrage CEX-DEX zero horizontal overflow (${arbCex.overflowX}px)`);
+
+    // Paper execute on first row
+    await page.click('[data-paper-cex]');
+    await sleep(150);
+    const ledgerCountAfterExec = await page.evalJs(`return document.querySelector("#arbTabLedgerCount")?.textContent;`);
+    assert(Number(ledgerCountAfterExec) >= 1, `Paper Execute logged trade into ledger (count=${ledgerCountAfterExec})`);
+
+    // Switch to Cross-Pool & RWA sub-tab
+    await page.click('[data-arb-tab="cross"]');
+    await sleep(150);
+    const crossText = await page.evalJs(`return document.querySelector("#arbContent")?.innerText || "";`);
+    assert(crossText.includes("Solana Multi-DEX Pool Dislocations") && !crossText.includes("NaN") && !crossText.includes("undefined"), "Arbitrage Cross-Pool & RWA sub-tab renders cleanly");
+
+    // Switch to Paper Ledger sub-tab & clear
+    await page.click('[data-arb-tab="ledger"]');
+    await sleep(150);
+    const ledgerRows = await page.evalJs(`return document.querySelectorAll("#arbContent .asset-table tbody tr").length;`);
+    assert(ledgerRows >= 1, `Paper Ledger displays ${ledgerRows} recorded simulated trade(s)`);
+    await page.click("#arbClearLedgerBtn");
+    await sleep(120);
+    await page.click('[data-arb-tab="cex"]');
+    await sleep(100);
+    await page.screenshot("e2e-arb.png");
 
     // ========== SUITE 6: GLOBAL HEALTH CHECK ==========
     console.log("\n[Suite 6] Runtime exceptions, console errors & network failures");

@@ -3,6 +3,7 @@ import { initScanner } from "./scanner.js";
 import { initAudit } from "./audit.js";
 import { initWallet } from "./wallet.js";
 import { initRwa } from "./rwa.js";
+import { initArb } from "./arb.js";
 import { openTearsheet, closeTearsheet, exportCurrentRiskMemo } from "./tearsheet.js";
 import { PROFILES } from "/lib/scoring.mjs";
 
@@ -80,6 +81,7 @@ async function bootstrap() {
   const audit = initAudit(appState);
   const wallet = initWallet(appState);
   const rwa = initRwa(appState);
+  const arb = initArb(appState);
 
   function openTokenStandalone(target, pushUrl = null) {
     appState.view = "token";
@@ -106,6 +108,7 @@ async function bootstrap() {
 
   function switchView(view, opts = {}) {
     closeTearsheet();
+    if (view !== "arb") arb.stopAutoPoll();
     appState.view = view;
     appState.currentTokenTarget = null;
     document.title = DEFAULT_TITLE;
@@ -127,6 +130,7 @@ async function bootstrap() {
       else wallet.ensureLoaded();
     }
     if (view === "rwa") rwa.loadRwa();
+    if (view === "arb") arb.ensureLoaded();
   }
 
   $$(".nav-tab").forEach((btn) =>
@@ -154,6 +158,7 @@ async function bootstrap() {
     if (appState.view === "scanner") scanner.refreshScanner();
     if (appState.view === "token" && appState.currentTokenTarget) openTokenStandalone(appState.currentTokenTarget);
     if (appState.view === "rwa") rwa.loadRwa();
+    if (appState.view === "arb") arb.loadArb();
   });
 
   $("#globalMaxSlippage")?.addEventListener("change", (e) => {
@@ -184,6 +189,7 @@ async function bootstrap() {
     else if (appState.view === "token" && appState.currentTokenTarget) openTokenStandalone(appState.currentTokenTarget);
     else if (appState.view === "audit") audit.loadAudit();
     else if (appState.view === "rwa") rwa.loadRwa();
+    else if (appState.view === "arb") arb.loadArb();
     else if (appState.view === "wallet") $("#walletScanBtn")?.click();
   });
 
