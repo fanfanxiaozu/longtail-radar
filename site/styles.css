@@ -1306,6 +1306,96 @@ h1, h2, h3, p { margin-top: 0; }
   flex-wrap: wrap;
   margin-bottom: 12px;
 }
+.arb-fee-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  margin: 12px 0 16px;
+}
+.arb-fee-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.arb-fee-pill span {
+  font: 600 9px var(--mono);
+  letter-spacing: 0.6px;
+  color: var(--dim);
+  text-transform: uppercase;
+}
+.arb-fee-pill strong {
+  font: 600 12px var(--mono);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arb-fee-pill small {
+  font: 10px var(--mono);
+  color: var(--muted);
+}
+.arb-cost-btn {
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line2);
+  background: var(--panel2);
+  color: var(--text);
+  font: 600 10px var(--mono);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.14s;
+}
+.arb-cost-btn:hover:not(:disabled),
+.arb-cost-btn.active {
+  border-color: var(--lime);
+  color: var(--lime);
+}
+.arb-cost-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.arb-breakdown-row td {
+  background: #0d131b;
+  padding: 12px 16px;
+  border-top: 1px dashed var(--line2);
+}
+.arb-waterfall {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.arb-wf-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  min-width: 112px;
+}
+.arb-wf-item span {
+  font: 600 9px var(--mono);
+  color: var(--dim);
+  text-transform: uppercase;
+}
+.arb-wf-item strong {
+  font: 600 12px var(--mono);
+}
+.arb-wf-total {
+  border-color: #3a612a;
+  background: #101912;
+}
+.arb-wf-total.neg {
+  border-color: #6b2932;
+  background: #191013;
+}
+@media (max-width: 960px) {
+  .arb-fee-strip { grid-template-columns: 1fr 1fr; }
+}
 
 .toast {
   position: fixed;

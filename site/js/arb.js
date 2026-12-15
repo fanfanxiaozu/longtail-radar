@@ -57,10 +57,20 @@ function playAlertChime() {
   }
 }
 
+function fmtMicroUsd(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "$0.00";
+  if (Math.abs(n) >= 1) return fmtUsd(n);
+  if (Math.abs(n) >= 0.01) return `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(3)}`;
+  return `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(4)}`;
+}
+
 export function initArb(appState) {
   let arbSeq = 0;
   let crossSeq = 0;
   let cexFeeBps = 10;
+  let gasTier = "fast";
+  let jitoTipPct = 25;
   let alertMinPct = 0.5;
   let autoPollTimer = null;
   let soundEnabled = false;
@@ -70,6 +80,7 @@ export function initArb(appState) {
   let loadedOnce = false;
   let scanningCex = false;
   let scanningCross = false;
+  const expandedKeys = new Set();
 
   const seenMap = new Map();
   let ledger = loadLedger();
@@ -149,11 +160,95 @@ export function initArb(appState) {
 
     return `
       <section class="metric-strip" style="margin-top:0">
-        <div><span class="metric-label">NET PROFITABLE SPREADS</span><strong class="${allPositive.length ? "text-lime" : ""}">${allPositive.length}</strong><small>Net positive after CEX fee + Jupiter slippage</small></div>
+        <div><span class="metric-label">NET PROFITABLE SPREADS</span><strong class="${allPositive.length ? "text-lime" : ""}">${allPositive.length}</strong><small>Net positive after CEX fee, Jupiter slippage, Priority Fee &amp; Jito Tip</small></div>
         <div><span class="metric-label">BEST NET OPPORTUNITY</span><strong class="${best ? "text-lime" : "text-muted"}">${best ? `${fmtPct(best.netPct, 2)} (${esc(best.sym)})` : "0.00%"}</strong><small>${best ? `Est. ${fmtUsd(best.netUsd)} on ${fmtUsd(appState.tradeSize)}` : `No net-positive spread ≥ $0 at ${fmtUsd(appState.tradeSize)}`}</small></div>
         <div><span class="metric-label">AVG OPPORTUNITY PERSISTENCE</span><strong>${seenMap.size ? fmtDuration(avgPersist) : "—"}</strong><small>${seenMap.size} active spread${seenMap.size === 1 ? "" : "s"} tracked across polls</small></div>
         <div><span class="metric-label">PAPER ARB LEDGER PNL</span><strong class="${totalPaperUsd > 0 ? "text-lime" : totalPaperUsd < 0 ? "text-red" : ""}">${totalPaperUsd >= 0 ? "+" : ""}${fmtUsd(totalPaperUsd)}</strong><small>${ledger.length} simulated trades · ${ledger.length ? `${Math.round((wins / ledger.length) * 100)}% win rate` : "Click Paper Execute on any row"}</small></div>
       </section>
+    `;
+  }
+
+  function renderGasTelemetryBar() {
+    const gm =
+      (activeSubTab === "cross" ? lastCrossData?.gasModel : lastCexData?.gasModel) ||
+      lastCexData?.gasModel ||
+      lastCrossData?.gasModel;
+    if (!gm) return "";
+    const tierLabel = String(gm.gasTier || gasTier).toUpperCase();
+    const rpcLabel = gm.liveRpc ? "Live Solana RPC" : "RPC Est. Fallback";
+    const rpcCls = gm.liveRpc ? "text-lime" : "text-amber";
+    const tipText =
+      Number(gm.jitoTipPct) > 0
+        ? `${gm.jitoTipPct}% profit (floor ${fmtMicroUsd(gm.jitoFloorUsd)})`
+        : "0% (Standard RPC only)";
+    const rbBps = lastCexData?.rebalanceBps ?? 2;
+
+    return `
+      <div class="arb-fee-strip" title="RPC P50 ${gm.rpcP50 ?? 5000} · P75 ${gm.rpcP75 ?? 25000} · P90 ${gm.rpcP90 ?? 100000} µLamports/CU">
+        <div class="arb-fee-pill">
+          <span>SOLANA RPC · SOL PRICE</span>
+          <strong class="${rpcCls}">${esc(rpcLabel)} · $${Number(gm.solPriceUsd || 180).toFixed(2)}</strong>
+          <small>Base 5k lamports · ${(gm.cuLimit || 250000).toLocaleString()} CU cap</small>
+        </div>
+        <div class="arb-fee-pill">
+          <span>Priority Fee (${esc(tierLabel)})</span>
+          <strong>${Number(gm.microLamportsPerCu || 0).toLocaleString()} µL/CU · ${fmtMicroUsd(gm.fixedGasUsd)}</strong>
+          <small>${Number(gm.fixedGasPct || 0).toFixed(4)}% of ${fmtUsd(appState.tradeSize)} order</small>
+        </div>
+        <div class="arb-fee-pill">
+          <span>Jito Tip (MEV Bundle)</span>
+          <strong>${esc(tipText)}</strong>
+          <small>${Number(gm.jitoTipPct) > 0 ? "Revert-protected bundle auction" : "Subject to revert gas burn"}</small>
+        </div>
+        <div class="arb-fee-pill">
+          <span>CEX REBALANCE AMORTIZED</span>
+          <strong>${rbBps} bps (${(rbBps / 100).toFixed(2)}%)</strong>
+          <small>Covers periodic withdrawal/inventory sync</small>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderBreakdownWaterfall(bd, mode = "cex") {
+    if (!bd) return "";
+    const venueFeeLabel = mode === "cex" ? "− CEX Taker Fee" : "− Jupiter RT & AMM";
+    const venueFeePct = mode === "cex" ? bd.cexFeePct : bd.dexFrictionPct;
+    const venueFeeUsd = mode === "cex" ? bd.cexFeeUsd : bd.dexFrictionUsd;
+    const isPos = Number(bd.netPct) > 0;
+    const guardLabel = Number(bd.netPct) >= 0.3 ? "PASS PROFIT GUARD" : isPos ? "THIN MARGIN" : "BLOCKED (< $0 NET)";
+    const totalCls = isPos ? "" : "neg";
+
+    return `
+      <div class="arb-waterfall">
+        <div class="arb-wf-item">
+          <span>Gross Spread</span>
+          <strong class="text-lime">${fmtPct(bd.grossPct, 2)} (${fmtUsd(bd.grossUsd)})</strong>
+        </div>
+        <div class="arb-wf-item">
+          <span>${venueFeeLabel}</span>
+          <strong class="text-red">-${Number(venueFeePct || 0).toFixed(2)}% (-${fmtUsd(venueFeeUsd)})</strong>
+        </div>
+        ${
+          mode === "cex"
+            ? `<div class="arb-wf-item">
+                <span>− CEX Rebalance</span>
+                <strong class="text-red">-${Number(bd.rebalancePct || 0).toFixed(2)}% (-${fmtUsd(bd.rebalanceUsd)})</strong>
+              </div>`
+            : ""
+        }
+        <div class="arb-wf-item">
+          <span>− Solana Priority Fee</span>
+          <strong class="text-red">-${Number(bd.priorityGasPct || 0).toFixed(3)}% (-${fmtMicroUsd(bd.priorityGasUsd)})</strong>
+        </div>
+        <div class="arb-wf-item">
+          <span>− Jito MEV Tip</span>
+          <strong class="text-red">-${Number(bd.jitoTipPctOfTrade || 0).toFixed(3)}% (-${fmtMicroUsd(bd.jitoTipUsd)})</strong>
+        </div>
+        <div class="arb-wf-item arb-wf-total ${totalCls}">
+          <span>= Net Profit (${guardLabel})</span>
+          <strong class="${isPos ? "text-lime" : "text-red"}">${fmtPct(bd.netPct, 2)} (${bd.netUsd >= 0 ? "+" : ""}${fmtUsd(bd.netUsd)})</strong>
+        </div>
+      </div>
     `;
   }
 
@@ -168,6 +263,8 @@ export function initArb(appState) {
         const icon = renderTokenIcon(o.image, o.symbol);
         const pInfo = persistenceInfo(o.key);
         const netCls = b?.netPct >= 0.3 ? "text-lime" : b?.netPct > 0 ? "text-amber" : "text-muted";
+        const isOpen = expandedKeys.has(o.key);
+        const bd = b?.costBreakdown;
         return `
           <tr>
             <td>
@@ -182,20 +279,24 @@ export function initArb(appState) {
             <td><span class="arb-badge ${esc(o.status)}">${esc(o.status.replace("_", " "))}</span><span class="cell-sub">${esc(b?.direction || "Route N/A")}</span></td>
             <td class="mono">${b ? `<strong>${esc(b.buyVenue)}</strong>` : "—"}<span class="cell-sub">${b ? `${fmtPrice(b.buyPrice)}${b.cexPair && b.direction.startsWith("CEX") ? ` · ${esc(b.cexPair)}` : ""}` : ""}</span></td>
             <td class="mono">${b ? `<strong>${esc(b.sellVenue)}</strong>` : "—"}<span class="cell-sub">${b ? `${fmtPrice(b.sellPrice)}${b.cexPair && b.direction.startsWith("DEX") ? ` · ${esc(b.cexPair)}` : ""}` : ""}</span></td>
-            <td class="mono">${b ? fmtPct(b.grossPct, 2) : "—"}<span class="cell-sub">Fee ${(cexFeeBps / 100).toFixed(2)}% + gas</span></td>
+            <td class="mono">${b ? fmtPct(b.grossPct, 2) : "—"}<span class="cell-sub">${bd ? `Total cost ${bd.totalCostPct.toFixed(2)}%` : `Fee ${(cexFeeBps / 100).toFixed(2)}% + gas`}</span></td>
             <td class="mono ${netCls}"><strong>${b ? fmtPct(b.netPct, 2) : "—"}</strong><span class="cell-sub">${b ? `${b.netUsd >= 0 ? "+" : ""}${fmtUsd(b.netUsd)} @ ${fmtUsd(lastCexData.tradeSize)}` : ""}</span></td>
             <td><span class="persist-pill">${esc(pInfo.label)}</span></td>
             <td>
-              <button type="button" class="paper-btn" data-paper-cex="${esc(o.coinId)}" ${!b ? "disabled" : ""}>⚡ Paper Execute</button>
+              <div style="display:flex;gap:6px;align-items:center">
+                <button type="button" class="arb-cost-btn ${isOpen ? "active" : ""}" data-arb-breakdown="${esc(o.key)}" ${!bd ? "disabled" : ""}>${isOpen ? "Cost ▴" : "Cost ▾"}</button>
+                <button type="button" class="paper-btn" data-paper-cex="${esc(o.coinId)}" ${!b ? "disabled" : ""}>⚡ Paper Execute</button>
+              </div>
             </td>
           </tr>
+          ${isOpen && bd ? `<tr class="arb-breakdown-row"><td colspan="8">${renderBreakdownWaterfall(bd, "cex")}</td></tr>` : ""}
         `;
       })
       .join("");
 
     return `
       <div class="notice info">
-        <strong>Two-Sided Inventory Hedged Arbitrage:</strong> Compares live Jupiter v1 Solana execution price (for your exact <strong>${fmtUsd(lastCexData.tradeSize)}</strong> order) against clean CEX top-of-book ask/bid across major exchanges, deducting <strong>${cexFeeBps} bps</strong> CEX taker fee + Solana priority gas.
+        <strong>Two-Sided Inventory Hedged Arbitrage:</strong> Compares live Jupiter v1 Solana execution price (for your exact <strong>${fmtUsd(lastCexData.tradeSize)}</strong> order) against clean CEX top-of-book ask/bid, deducting <strong>${cexFeeBps} bps</strong> CEX fee, <strong>${lastCexData.rebalanceBps ?? 2} bps</strong> rebalance, live Solana Priority Fee, and <strong>${jitoTipPct}%</strong> Jito MEV Tip.
       </div>
       <div class="table-wrap">
         <table class="asset-table">
@@ -226,6 +327,8 @@ export function initArb(appState) {
         const icon = renderTokenIcon(o.image, o.symbol);
         const pInfo = persistenceInfo(o.key);
         const netCls = o.netSpreadPct >= 0.3 ? "text-lime" : o.netSpreadPct > 0 ? "text-amber" : "text-muted";
+        const isOpen = expandedKeys.has(o.key);
+        const bd = o.costBreakdown;
         return `
           <tr>
             <td>
@@ -240,11 +343,17 @@ export function initArb(appState) {
             <td><span class="arb-badge ${esc(o.status)}">${esc(o.status.replace("_", " "))}</span></td>
             <td class="mono"><strong>${esc(o.buyPool.dex)}</strong><span class="cell-sub">${fmtPrice(o.buyPool.priceUsd)} · Liq ${fmtUsd(o.buyPool.liquidity)}</span></td>
             <td class="mono"><strong>${esc(o.sellPool.dex)}</strong><span class="cell-sub">${fmtPrice(o.sellPool.priceUsd)} · Liq ${fmtUsd(o.sellPool.liquidity)}</span></td>
-            <td class="mono">${fmtPct(o.grossSpreadPct, 2)}<span class="cell-sub">Jup RT friction ${o.dexFrictionPct.toFixed(2)}%</span></td>
+            <td class="mono">${fmtPct(o.grossSpreadPct, 2)}<span class="cell-sub">Jup ${o.dexFrictionPct.toFixed(2)}% + gas/tip</span></td>
             <td class="mono ${netCls}"><strong>${fmtPct(o.netSpreadPct, 2)}</strong><span class="cell-sub">${o.netUsd >= 0 ? "+" : ""}${fmtUsd(o.netUsd)}</span></td>
             <td><span class="persist-pill">${esc(pInfo.label)}</span></td>
-            <td><button type="button" class="paper-btn" data-paper-xpool="${esc(o.key)}">⚡ Paper Execute</button></td>
+            <td>
+              <div style="display:flex;gap:6px;align-items:center">
+                <button type="button" class="arb-cost-btn ${isOpen ? "active" : ""}" data-arb-breakdown="${esc(o.key)}" ${!bd ? "disabled" : ""}>${isOpen ? "Cost ▴" : "Cost ▾"}</button>
+                <button type="button" class="paper-btn" data-paper-xpool="${esc(o.key)}">⚡ Paper Execute</button>
+              </div>
+            </td>
           </tr>
+          ${isOpen && bd ? `<tr class="arb-breakdown-row"><td colspan="8">${renderBreakdownWaterfall(bd, "dex")}</td></tr>` : ""}
         `;
       })
       .join("");
@@ -254,6 +363,8 @@ export function initArb(appState) {
         const icon = renderTokenIcon(r.image, r.symbol);
         const pInfo = persistenceInfo(r.key);
         const netCls = (r.netSpreadPct ?? -1) >= 0.3 ? "text-lime" : (r.netSpreadPct ?? -1) > 0 ? "text-amber" : "text-muted";
+        const isOpen = expandedKeys.has(r.key);
+        const bd = r.costBreakdown;
         return `
           <tr>
             <td>
@@ -270,8 +381,14 @@ export function initArb(appState) {
             <td class="mono">${fmtPct(r.grossSpreadPct, 2)}<span class="cell-sub">Jup RT: ${r.jupRtPct != null ? `${r.jupRtPct.toFixed(2)}%` : "n/a"}</span></td>
             <td class="mono ${netCls}"><strong>${r.netSpreadPct != null ? fmtPct(r.netSpreadPct, 2) : "—"}</strong><span class="cell-sub">${r.netUsd != null ? `${r.netUsd >= 0 ? "+" : ""}${fmtUsd(r.netUsd)}` : ""}</span></td>
             <td><span class="persist-pill">${esc(pInfo.label)}</span></td>
-            <td><button type="button" class="paper-btn" data-paper-rwa="${esc(r.key)}" ${r.netSpreadPct == null ? "disabled" : ""}>⚡ Paper Execute</button></td>
+            <td>
+              <div style="display:flex;gap:6px;align-items:center">
+                <button type="button" class="arb-cost-btn ${isOpen ? "active" : ""}" data-arb-breakdown="${esc(r.key)}" ${!bd ? "disabled" : ""}>${isOpen ? "Cost ▴" : "Cost ▾"}</button>
+                <button type="button" class="paper-btn" data-paper-rwa="${esc(r.key)}" ${r.netSpreadPct == null ? "disabled" : ""}>⚡ Paper Execute</button>
+              </div>
+            </td>
           </tr>
+          ${isOpen && bd ? `<tr class="arb-breakdown-row"><td colspan="7">${renderBreakdownWaterfall(bd, "dex")}</td></tr>` : ""}
         `;
       })
       .join("");
@@ -370,7 +487,17 @@ export function initArb(appState) {
     else if (activeSubTab === "cross") bodyHtml = renderCrossPoolTable();
     else bodyHtml = renderLedger();
 
-    out.innerHTML = `${renderKpis()}${bodyHtml}`;
+    out.innerHTML = `${renderKpis()}${renderGasTelemetryBar()}${bodyHtml}`;
+
+    $$("[data-arb-breakdown]", out).forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.arbBreakdown;
+        if (!key) return;
+        if (expandedKeys.has(key)) expandedKeys.delete(key);
+        else expandedKeys.add(key);
+        render();
+      })
+    );
 
     // Wire Paper Execute buttons
     $$("[data-paper-cex]", out).forEach((btn) =>
@@ -487,7 +614,7 @@ export function initArb(appState) {
     const mySeq = ++crossSeq;
     scanningCross = true;
     try {
-      const crossRes = await apiJson(`/api/arb/cross-pool?tradeSize=${appState.tradeSize}`);
+      const crossRes = await apiJson(`/api/arb/cross-pool?tradeSize=${appState.tradeSize}&gasTier=${encodeURIComponent(gasTier)}&jitoTipPct=${jitoTipPct}`);
       if (mySeq !== crossSeq) return;
       lastCrossData = crossRes;
       syncAllPersistence();
@@ -541,7 +668,7 @@ export function initArb(appState) {
     const bgCross = loadCrossPool({ silent: activeSubTab !== "cross" });
 
     try {
-      const cexRes = await apiJson(`/api/arb/cex-dex?tradeSize=${appState.tradeSize}&cexFeeBps=${cexFeeBps}`);
+      const cexRes = await apiJson(`/api/arb/cex-dex?tradeSize=${appState.tradeSize}&cexFeeBps=${cexFeeBps}&gasTier=${encodeURIComponent(gasTier)}&jitoTipPct=${jitoTipPct}`);
       if (mySeq !== arbSeq) return;
       loadedOnce = true;
       lastCexData = cexRes;
@@ -598,6 +725,16 @@ export function initArb(appState) {
 
   $("#arbCexFeeSelect")?.addEventListener("change", (e) => {
     cexFeeBps = Number(e.target.value) || 0;
+    void loadArb();
+  });
+
+  $("#arbGasTierSelect")?.addEventListener("change", (e) => {
+    gasTier = e.target.value || "fast";
+    void loadArb();
+  });
+
+  $("#arbJitoTipSelect")?.addEventListener("change", (e) => {
+    jitoTipPct = Number(e.target.value) || 0;
     void loadArb();
   });
 

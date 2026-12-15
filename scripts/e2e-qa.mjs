@@ -721,13 +721,34 @@ async function runSuite() {
     const arbCex = await page.evalJs(`return {
       rows: document.querySelectorAll("#arbContent .asset-table tbody tr").length,
       text: document.querySelector("#arbContent").innerText,
+      feeStripText: document.querySelector("#arbContent .arb-fee-strip")?.innerText || "",
       brokenImgs: [...document.querySelectorAll("#arbContent img")].filter((i) => i.complete && i.naturalWidth === 0).length,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };`);
     assert(arbCex.rows > 0, `Arbitrage CEX-DEX rendered ${arbCex.rows} Solana assets`);
+    assert(
+      arbCex.feeStripText.toLowerCase().includes("priority fee") && arbCex.feeStripText.toLowerCase().includes("jito tip"),
+      "Arbitrage fee strip displays Priority Fee & Jito Tip"
+    );
     assert(!arbCex.text.includes("NaN") && !arbCex.text.includes("undefined"), "Arbitrage CEX-DEX zero NaN/undefined");
     assert(arbCex.brokenImgs === 0, "Arbitrage CEX-DEX zero broken images");
     assert(arbCex.overflowX <= 2, `Arbitrage CEX-DEX zero horizontal overflow (${arbCex.overflowX}px)`);
+
+    // Expand itemized cost breakdown row
+    await page.click('[data-arb-breakdown]');
+    await sleep(150);
+    const breakdownText = await page.evalJs(`return document.querySelector("#arbContent .arb-breakdown-row")?.innerText || "";`);
+    assert(
+      breakdownText.toLowerCase().includes("gross spread") &&
+        breakdownText.toLowerCase().includes("priority fee") &&
+        breakdownText.toLowerCase().includes("jito mev tip"),
+      "Clicking Cost breakdown expands itemized cost waterfall"
+    );
+
+    // Change Jito Tip selector to 50% profit and verify clean rescan
+    await page.select("#arbJitoTipSelect", "50");
+    await page.waitFor(`!(document.querySelector("#arbScanBtn")?.disabled) && document.querySelector("#arbContent .arb-fee-strip")?.innerText.includes("50% profit")`, 45000);
+    assert(true, "Changing Jito Tip to 50% rescans cleanly and updates fee strip");
 
     // Paper execute on first row
     await page.click('[data-paper-cex]');
