@@ -6,7 +6,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CohortAuditor } from "./lib/audit.mjs";
-import { createApiEngine } from "./lib/engine.mjs";
+import { createApiEngine, SOLANA_ARB_UNIVERSE } from "./lib/engine.mjs";
+import { createCoinGeckoStreamHub } from "./lib/cg-ws.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SITE = path.join(ROOT, "site");
@@ -41,10 +42,15 @@ const auditor = new CohortAuditor({
   baselineFile: path.join(SITE, "data", "audit-baseline.json"),
 });
 
+const cgWsHub = createCoinGeckoStreamHub({
+  getApiKey: () => API_KEY,
+  universe: SOLANA_ARB_UNIVERSE,
+});
 const engine = createApiEngine({
   getApiKey: () => API_KEY,
   auditor,
   allowedOrigins: ALLOWED_ORIGINS,
+  onDiscoverTokens: (tokens) => cgWsHub.ingestTokens(tokens),
 });
 
 const TYPES = {
@@ -105,6 +111,10 @@ async function sendStatic(res, pathname) {
 export async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket?.remoteAddress || "local";
+
+  if (req.method === "GET" && url.pathname === "/api/arb/stream") {
+    return cgWsHub.addClient(req, res);
+  }
 
   if (url.pathname.startsWith("/api/")) {
     const out = await engine.dispatch({

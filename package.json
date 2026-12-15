@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "NODE_USE_ENV_PROXY=1 node server.mjs",
-    "check": "node --check server.mjs api/index.mjs worker/index.mjs 'functions/api/[[path]].js' lib/scoring.mjs lib/jupiter.mjs lib/rugcheck.mjs lib/audit-core.mjs lib/audit.mjs lib/engine.mjs site/js/main.js site/js/api.js site/js/charts.js site/js/scanner.js site/js/tearsheet.js site/js/audit.js site/js/wallet.js site/js/rwa.js site/js/arb.js scripts/e2e-qa.mjs scripts/cf-build.mjs",
+    "check": "node --check server.mjs api/index.mjs worker/index.mjs 'functions/api/[[path]].js' lib/scoring.mjs lib/jupiter.mjs lib/rugcheck.mjs lib/audit-core.mjs lib/audit.mjs lib/engine.mjs lib/cg-ws.mjs site/js/main.js site/js/api.js site/js/charts.js site/js/scanner.js site/js/tearsheet.js site/js/audit.js site/js/wallet.js site/js/rwa.js site/js/arb.js scripts/e2e-qa.mjs scripts/cf-build.mjs",
     "test:e2e": "node scripts/e2e-qa.mjs"
   },
   "engines": {

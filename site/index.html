@@ -298,13 +298,17 @@
           </div>
           <div class="heading-cta">
             <button id="arbScanBtn" class="primary-button" type="button">↻ Scan Arb Now</button>
-            <small id="arbLastUpdated">Waiting for first scan</small>
+            <div style="display:flex;align-items:center;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+              <span id="arbWsBadge" class="ws-pill idle" title="CoinGecko Pro WebSocket C1/G1 stream">WS: Standby</span>
+              <small id="arbLastUpdated">Waiting for first scan</small>
+            </div>
           </div>
         </div>
 
         <div class="arb-bar">
           <div class="verdict-tabs arb-subtabs" role="tablist" aria-label="Arbitrage strategy tabs">
             <button type="button" class="tab active" data-arb-tab="cex">CEX ↔ Solana DEX <span id="arbTabCexCount">0</span></button>
+            <button type="button" class="tab" data-arb-tab="sentinel">WS Sentinel <span id="arbTabSentinelCount">0</span></button>
             <button type="button" class="tab" data-arb-tab="cross">Cross-Pool &amp; RWA <span id="arbTabCrossCount">0</span></button>
             <button type="button" class="tab" data-arb-tab="ledger">Paper Ledger <span id="arbTabLedgerCount">0</span></button>
           </div>

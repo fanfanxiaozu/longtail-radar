@@ -80,10 +80,193 @@ export function initArb(appState) {
   let loadedOnce = false;
   let scanningCex = false;
   let scanningCross = false;
+  let wsSource = null;
+  let wsStatus = { connected: false, state: "idle", reason: "Standby", tickCount: 0, trackedCount: 0, scannerCount: 0, lastTickAt: null, channels: [] };
+  let wsSolUsd = null;
+  let wsRenderTimer = null;
+  const wsTicks = new Map();
+  const sentinelTokens = new Map();
+  const flashMap = new Map();
+  const verifiedMap = new Map();
+  const verifyingSet = new Set();
   const expandedKeys = new Set();
 
   const seenMap = new Map();
   let ledger = loadLedger();
+
+  function updateWsBadge() {
+    const el = $("#arbWsBadge");
+    if (!el) return;
+    const total = wsStatus.trackedCount || sentinelTokens.size;
+    el.classList.remove("live", "connecting", "idle");
+    if (wsStatus?.connected && (wsStatus.tickCount > 0 || (wsStatus.channels || []).length > 0)) {
+      el.classList.add("live");
+      const countPart = total ? ` · ${total} tokens` : "";
+      el.textContent = wsStatus.tickCount > 0 ? `WS Live · ${wsStatus.tickCount} ticks${countPart}` : `WS Live${countPart}`;
+    } else if (wsStatus?.connected || wsStatus?.state === "connecting" || wsStatus?.state === "reconnecting") {
+      el.classList.add("connecting");
+      el.textContent = wsStatus.state === "reconnecting" ? "WS Reconnecting (REST Poll)" : "WS Connecting…";
+    } else {
+      el.classList.add("idle");
+      el.textContent = total ? `WS: Standby (${total} tokens)` : "WS: Standby (REST Poll)";
+    }
+    if (wsStatus?.reason) el.title = wsStatus.reason;
+  }
+
+  function scheduleWsRender() {
+    if (wsRenderTimer || appState.view !== "arb") return;
+    if (activeSubTab !== "cex" && activeSubTab !== "sentinel") return;
+    wsRenderTimer = setTimeout(() => {
+      wsRenderTimer = null;
+      if (appState.view === "arb" && (activeSubTab === "cex" || activeSubTab === "sentinel")) render();
+    }, 500);
+  }
+
+  function flashClassFor(key, suffix = "") {
+    const rec = flashMap.get(`${key}${suffix}`);
+    if (!rec || rec.until < Date.now()) return "";
+    return rec.dir === "up" ? "ws-flash-up" : "ws-flash-down";
+  }
+
+  function ingestSentinelList(list = []) {
+    for (const t of list) {
+      if (!t?.coinId) continue;
+      sentinelTokens.set(t.coinId, t);
+    }
+    syncSubtabCounts();
+  }
+
+  function stopWsStream() {
+    if (wsRenderTimer) {
+      clearTimeout(wsRenderTimer);
+      wsRenderTimer = null;
+    }
+    if (wsSource) {
+      try {
+        wsSource.close();
+      } catch {
+        // Ignore close errors
+      }
+      wsSource = null;
+    }
+    wsStatus = { ...wsStatus, connected: false, state: "idle", reason: "Standby" };
+    updateWsBadge();
+  }
+
+  function startWsStream() {
+    if (!appState.live || appState.view !== "arb" || typeof EventSource !== "function") return;
+    if (wsSource) return;
+    try {
+      const es = new EventSource("/api/arb/stream");
+      wsSource = es;
+      wsStatus = { ...wsStatus, state: "connecting", reason: "Connecting to SSE / WS hub..." };
+      updateWsBadge();
+
+      es.addEventListener("status", (ev) => {
+        try {
+          wsStatus = { ...wsStatus, ...JSON.parse(ev.data) };
+          updateWsBadge();
+          syncSubtabCounts();
+        } catch {
+          // Ignore malformed status event
+        }
+      });
+
+      es.addEventListener("snapshot", (ev) => {
+        try {
+          const snap = JSON.parse(ev.data);
+          if (Array.isArray(snap.tokens)) ingestSentinelList(snap.tokens);
+          if (Array.isArray(snap.prices)) {
+            for (const p of snap.prices) {
+              if (!p?.coinId) continue;
+              wsTicks.set(p.coinId, {
+                cexUsd: p.cexUsd ?? null,
+                dexUsd: p.dexUsd ?? null,
+                reserveUsd: p.reserveUsd ?? null,
+                lastAt: p.lastAt || Date.now(),
+                dir: p.direction || null,
+              });
+            }
+          }
+          if (snap.trackedCount != null) wsStatus.trackedCount = snap.trackedCount;
+          if (snap.scannerCount != null) wsStatus.scannerCount = snap.scannerCount;
+          updateWsBadge();
+          if (activeSubTab === "sentinel") render();
+        } catch {
+          // Ignore malformed snapshot
+        }
+      });
+
+      es.addEventListener("universe", (ev) => {
+        try {
+          const u = JSON.parse(ev.data);
+          if (Array.isArray(u.tokens)) ingestSentinelList(u.tokens);
+          if (u.trackedCount != null) wsStatus.trackedCount = u.trackedCount;
+          if (u.scannerCount != null) wsStatus.scannerCount = u.scannerCount;
+          updateWsBadge();
+          if (activeSubTab === "sentinel") render();
+        } catch {
+          // Ignore malformed universe event
+        }
+      });
+
+      es.addEventListener("tick", (ev) => {
+        try {
+          const tick = JSON.parse(ev.data);
+          const px = Number(tick?.priceUsd);
+          if (!tick || !Number.isFinite(px) || px <= 0) return;
+          if (tick.coinId === "solana") {
+            wsSolUsd = px;
+          }
+          const key = tick.coinId || tick.mint;
+          if (key) {
+            if (!sentinelTokens.has(key) && tick.coinId && tick.mint) {
+              sentinelTokens.set(key, {
+                coinId: tick.coinId,
+                mint: tick.mint,
+                symbol: tick.symbol || tick.coinId.toUpperCase(),
+                name: tick.symbol || tick.coinId,
+                source: "core",
+              });
+            }
+            const cur = wsTicks.get(key) || { cexUsd: null, dexUsd: null, reserveUsd: null, lastAt: 0, dir: null };
+            const prevPx = tick.channel === "C1" ? cur.cexUsd : cur.dexUsd;
+            if (prevPx && px !== prevPx) {
+              flashMap.set(`${key}:${tick.channel}`, { dir: px > prevPx ? "up" : "down", until: Date.now() + 950 });
+            }
+            if (tick.channel === "C1") cur.cexUsd = px;
+            else if (tick.channel === "G1") {
+              cur.dexUsd = px;
+              if (tick.reserveUsd != null) cur.reserveUsd = Number(tick.reserveUsd);
+            }
+            cur.lastAt = tick.ts || Date.now();
+            if (cur.cexUsd && cur.dexUsd) {
+              cur.dir = cur.dexUsd > cur.cexUsd ? "CEX -> DEX" : "DEX -> CEX";
+            }
+            wsTicks.set(key, cur);
+          }
+          wsStatus.tickCount = Math.max((wsStatus.tickCount || 0) + 1, Number(tick.tickCount) || 0);
+          if (tick.trackedCount != null) wsStatus.trackedCount = tick.trackedCount;
+          if (tick.scannerCount != null) wsStatus.scannerCount = tick.scannerCount;
+          wsStatus.lastTickAt = tick.ts || Date.now();
+          updateWsBadge();
+          syncSubtabCounts();
+          scheduleWsRender();
+        } catch {
+          // Ignore malformed tick
+        }
+      });
+
+      es.addEventListener("error", () => {
+        if (wsSource !== es) return;
+        wsStatus = { ...wsStatus, connected: false, state: "idle", reason: "Standby (REST Poll active)" };
+        updateWsBadge();
+      });
+    } catch {
+      wsStatus = { ...wsStatus, connected: false, state: "idle", reason: "SSE unavailable" };
+      updateWsBadge();
+    }
+  }
 
   function updatePersistence(keysAndPcts) {
     const now = Date.now();
@@ -130,9 +313,11 @@ export function initArb(appState) {
 
   function syncSubtabCounts() {
     const cCount = $("#arbTabCexCount");
+    const sCount = $("#arbTabSentinelCount");
     const xCount = $("#arbTabCrossCount");
     const lCount = $("#arbTabLedgerCount");
     if (cCount) cCount.textContent = String(lastCexData?.opportunities?.length || 0);
+    if (sCount) sCount.textContent = String(sentinelTokens.size || wsStatus.trackedCount || 0);
     if (xCount) {
       const n = (lastCrossData?.crossPoolOpps?.length || 0) + (lastCrossData?.rwaArbOpps?.length || 0);
       xCount.textContent = String(n);
@@ -183,11 +368,13 @@ export function initArb(appState) {
         : "0% (Standard RPC only)";
     const rbBps = lastCexData?.rebalanceBps ?? 2;
 
+    const liveSolUsd = wsSolUsd || Number(gm.solPriceUsd || 180);
+
     return `
       <div class="arb-fee-strip" title="RPC P50 ${gm.rpcP50 ?? 5000} · P75 ${gm.rpcP75 ?? 25000} · P90 ${gm.rpcP90 ?? 100000} µLamports/CU">
         <div class="arb-fee-pill">
           <span>SOLANA RPC · SOL PRICE</span>
-          <strong class="${rpcCls}">${esc(rpcLabel)} · $${Number(gm.solPriceUsd || 180).toFixed(2)}</strong>
+          <strong class="${rpcCls}">${esc(rpcLabel)} · $${liveSolUsd.toFixed(2)}</strong>
           <small>Base 5k lamports · ${(gm.cuLimit || 250000).toLocaleString()} CU cap</small>
         </div>
         <div class="arb-fee-pill">
@@ -265,6 +452,13 @@ export function initArb(appState) {
         const netCls = b?.netPct >= 0.3 ? "text-lime" : b?.netPct > 0 ? "text-amber" : "text-muted";
         const isOpen = expandedKeys.has(o.key);
         const bd = b?.costBreakdown;
+        const wt = wsTicks.get(o.coinId) || wsTicks.get(o.mint);
+        const wsSpread =
+          wt?.cexUsd && wt?.dexUsd ? (((Math.max(wt.cexUsd, wt.dexUsd) - Math.min(wt.cexUsd, wt.dexUsd)) / Math.min(wt.cexUsd, wt.dexUsd)) * 100) : null;
+        const wsLine =
+          wt && (wt.cexUsd || wt.dexUsd)
+            ? `<span class="ws-live-sub">WS ${wt.cexUsd ? `C1 ${fmtPrice(wt.cexUsd)}` : ""}${wt.cexUsd && wt.dexUsd ? " · " : ""}${wt.dexUsd ? `G1 ${fmtPrice(wt.dexUsd)}` : ""}${wsSpread != null ? ` (Δ ${wsSpread.toFixed(2)}%)` : ""}</span>`
+            : "";
         return `
           <tr>
             <td>
@@ -273,6 +467,7 @@ export function initArb(appState) {
                 <span class="asset-name">
                   <strong>${esc(o.name)} <i>${esc(o.symbol)}</i></strong>
                   <small>${o.cexVenueCount} active CEX pairs · Jup RT ${o.jupRtPct != null ? `${o.jupRtPct.toFixed(2)}%` : "n/a"}</small>
+                  ${wsLine}
                 </span>
               </div>
             </td>
@@ -478,16 +673,160 @@ export function initArb(appState) {
     `;
   }
 
+  async function verifySentinelToken(coinId) {
+    const tok = sentinelTokens.get(coinId);
+    if (!tok || verifyingSet.has(coinId)) return;
+    verifyingSet.add(coinId);
+    render();
+    try {
+      const qs = new URLSearchParams({
+        coinId: tok.coinId,
+        mint: tok.mint,
+        symbol: tok.symbol || "",
+        name: tok.name || "",
+        tradeSize: String(appState.tradeSize),
+        cexFeeBps: String(cexFeeBps),
+        gasTier,
+        jitoTipPct: String(jitoTipPct),
+      });
+      const res = await apiJson(`/api/arb/verify-token?${qs.toString()}`);
+      if (res?.opportunity) verifiedMap.set(coinId, res.opportunity);
+    } catch (err) {
+      showToast(`Verify ${tok.symbol} failed: ${err.message}`);
+    } finally {
+      verifyingSet.delete(coinId);
+      render();
+    }
+  }
+
+  function renderSentinelTable() {
+    const list = [...sentinelTokens.values()].map((t) => {
+      const wt = wsTicks.get(t.coinId) || {};
+      const ver = verifiedMap.get(t.coinId) || null;
+      const cexUsd = wt.cexUsd ?? null;
+      const dexUsd = wt.dexUsd ?? null;
+      const hasBoth = cexUsd > 0 && dexUsd > 0;
+      const rawSpreadPct = hasBoth
+        ? ((Math.max(cexUsd, dexUsd) - Math.min(cexUsd, dexUsd)) / Math.min(cexUsd, dexUsd)) * 100
+        : null;
+      const dir = hasBoth ? (dexUsd > cexUsd ? "CEX -> DEX" : "DEX -> CEX") : "Waiting C1+G1";
+      return { ...t, cexUsd, dexUsd, reserveUsd: wt.reserveUsd ?? null, lastAt: wt.lastAt || 0, rawSpreadPct, dir, ver };
+    });
+
+    list.sort((a, b) => {
+      const an = a.ver?.best?.netPct ?? -999;
+      const bn = b.ver?.best?.netPct ?? -999;
+      if (an !== bn) return bn - an;
+      const ar = a.rawSpreadPct ?? -1;
+      const br = b.rawSpreadPct ?? -1;
+      if (ar !== br) return br - ar;
+      return (b.dexUsd || b.cexUsd ? 1 : 0) - (a.dexUsd || a.cexUsd ? 1 : 0);
+    });
+
+    const rows = list
+      .map((t) => {
+        const icon = renderTokenIcon(t.image, t.symbol);
+        const src = String(t.source || "core").toLowerCase();
+        const ver = t.ver;
+        const b = ver?.best || null;
+        const bd = b?.costBreakdown || null;
+        const bdKey = `sentinel:${t.coinId}`;
+        const isOpen = expandedKeys.has(bdKey);
+        const isBusy = verifyingSet.has(t.coinId);
+
+        const c1Cls = flashClassFor(t.coinId, ":C1");
+        const g1Cls = flashClassFor(t.coinId, ":G1");
+        const rawCls = t.rawSpreadPct >= 0.8 ? "text-lime" : t.rawSpreadPct >= 0.3 ? "text-amber" : "text-muted";
+        const netCls = b?.netPct >= 0.3 ? "text-lime" : b?.netPct > 0 ? "text-amber" : "text-muted";
+
+        return `
+          <tr>
+            <td>
+              <div class="asset-info">
+                <span class="asset-icon">${icon}</span>
+                <span class="asset-name">
+                  <strong>${esc(t.name)} <i>${esc(t.symbol)}</i></strong>
+                  <small>${esc(shortAddr(t.mint))}${t.reserveUsd ? ` · Pool Liq ${fmtUsd(t.reserveUsd)}` : ""}</small>
+                </span>
+              </div>
+            </td>
+            <td><span class="src-pill ${esc(src)}">${esc(src)}</span><span class="cell-sub">${esc(t.dir)}</span></td>
+            <td class="mono ${c1Cls}">${t.cexUsd ? fmtPrice(t.cexUsd) : "—"}<span class="cell-sub">CGSimplePrice (C1)</span></td>
+            <td class="mono ${g1Cls}">${t.dexUsd ? fmtPrice(t.dexUsd) : "—"}<span class="cell-sub">OnchainTokenPrice (G1)</span></td>
+            <td class="mono ${rawCls}"><strong>${t.rawSpreadPct != null ? fmtPct(t.rawSpreadPct, 2) : "—"}</strong><span class="cell-sub">${t.lastAt ? new Date(t.lastAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "Subscribing"}</span></td>
+            <td class="mono ${netCls}">${b ? `<strong>${fmtPct(b.netPct, 2)}</strong><span class="cell-sub">${b.netUsd >= 0 ? "+" : ""}${fmtUsd(b.netUsd)} · ${esc(b.buyVenue)}→${esc(b.sellVenue)}</span>` : ver ? `<span class="text-muted">No route</span>` : `<span class="text-muted">Click Verify</span>`}</td>
+            <td>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <button type="button" class="arb-cost-btn" data-verify-sentinel="${esc(t.coinId)}" ${isBusy ? "disabled" : ""}>${isBusy ? "⏳ Probing…" : ver ? "↻ Re-Verify" : "⚡ Verify Jupiter"}</button>
+                ${bd ? `<button type="button" class="arb-cost-btn ${isOpen ? "active" : ""}" data-arb-breakdown="${esc(bdKey)}">${isOpen ? "Cost ▴" : "Cost ▾"}</button>` : ""}
+                ${b ? `<button type="button" class="paper-btn" data-paper-sentinel="${esc(t.coinId)}">⚡ Paper</button>` : ""}
+              </div>
+            </td>
+          </tr>
+          ${isOpen && bd ? `<tr class="arb-breakdown-row"><td colspan="7">${renderBreakdownWaterfall(bd, "cex")}</td></tr>` : ""}
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="notice info">
+        <strong>Two-Stage WebSocket Sentinel (${list.length} Solana Tokens):</strong> Stage 1 streams real-time <code>C1</code> (CEX) &amp; <code>G1</code> (Solana DEX) prices across Core, Trending, Liquid Megafilter, and live <strong>Scanner</strong> tokens via WebSocket. Stage 2 runs live <strong>Jupiter v1 + CEX Order-Book + Priority Fee + Jito Tip</strong> verification on demand when you click <em>Verify Jupiter</em>.
+      </div>
+      <div class="table-wrap">
+        <table class="asset-table">
+          <thead>
+            <tr>
+              <th>SOLANA ASSET</th>
+              <th>SOURCE · BIAS</th>
+              <th>WS CEX PRICE (C1)</th>
+              <th>WS DEX PRICE (G1)</th>
+              <th>LIVE WS SPREAD</th>
+              <th>VERIFIED NET · ROUTE</th>
+              <th>VERIFY · COST · SIMULATE</th>
+            </tr>
+          </thead>
+          <tbody>${rows || `<tr><td colspan="7" class="text-muted">Loading dynamic WebSocket universe…</td></tr>`}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
   function render() {
     const out = $("#arbContent");
     if (!out) return;
     syncSubtabCounts();
     let bodyHtml = "";
     if (activeSubTab === "cex") bodyHtml = renderCexTable();
+    else if (activeSubTab === "sentinel") bodyHtml = renderSentinelTable();
     else if (activeSubTab === "cross") bodyHtml = renderCrossPoolTable();
     else bodyHtml = renderLedger();
 
     out.innerHTML = `${renderKpis()}${renderGasTelemetryBar()}${bodyHtml}`;
+
+    $$("[data-verify-sentinel]", out).forEach((btn) =>
+      btn.addEventListener("click", () => void verifySentinelToken(btn.dataset.verifySentinel))
+    );
+
+    $$("[data-paper-sentinel]", out).forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const opp = verifiedMap.get(btn.dataset.paperSentinel);
+        if (!opp?.best) return;
+        logPaperTrade({
+          strategy: "WS-SENTINEL",
+          symbol: opp.symbol,
+          direction: opp.best.direction,
+          buyVenue: opp.best.buyVenue,
+          sellVenue: opp.best.sellVenue,
+          buyPrice: opp.best.buyPrice,
+          sellPrice: opp.best.sellPrice,
+          sizeUsd: appState.tradeSize,
+          grossPct: opp.best.grossPct,
+          netPct: opp.best.netPct,
+          netUsd: opp.best.netUsd,
+          persistenceLabel: "WS Live",
+        });
+      })
+    );
 
     $$("[data-arb-breakdown]", out).forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -695,15 +1034,20 @@ export function initArb(appState) {
     }
   }
 
-  function stopAutoPoll() {
+  function stopTimerOnly() {
     if (autoPollTimer) {
       clearInterval(autoPollTimer);
       autoPollTimer = null;
     }
   }
 
+  function stopAutoPoll() {
+    stopTimerOnly();
+    stopWsStream();
+  }
+
   function syncAutoPoll() {
-    stopAutoPoll();
+    stopTimerOnly();
     const toggle = $("#arbAutoPollToggle");
     if (toggle?.checked && appState.view === "arb" && appState.live) {
       autoPollTimer = setInterval(() => {
@@ -712,6 +1056,8 @@ export function initArb(appState) {
       }, 15_000);
     }
   }
+
+  window.addEventListener("beforeunload", stopWsStream);
 
   // Wire controls
   $$("#view-arb [data-arb-tab]").forEach((btn) =>
@@ -752,6 +1098,7 @@ export function initArb(appState) {
   return {
     ensureLoaded: () => {
       syncAutoPoll();
+      startWsStream();
       if (!loadedOnce) void loadArb();
       else render();
     },

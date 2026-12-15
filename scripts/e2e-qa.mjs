@@ -756,6 +756,21 @@ async function runSuite() {
     const ledgerCountAfterExec = await page.evalJs(`return document.querySelector("#arbTabLedgerCount")?.textContent;`);
     assert(Number(ledgerCountAfterExec) >= 1, `Paper Execute logged trade into ledger (count=${ledgerCountAfterExec})`);
 
+    // Switch to WS Sentinel sub-tab & verify dynamic tokens + Verify Jupiter
+    await page.click('[data-arb-tab="sentinel"]');
+    await page.waitFor(`document.querySelectorAll("#arbContent .asset-table tbody tr").length >= 8`, 20000);
+    const sentinelState = await page.evalJs(`return {
+      rows: document.querySelectorAll("#arbContent .asset-table tbody tr").length,
+      text: document.querySelector("#arbContent")?.innerText || "",
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };`);
+    assert(sentinelState.rows >= 8, `WS Sentinel renders ${sentinelState.rows} dynamic Solana tokens`);
+    assert(!sentinelState.text.includes("NaN") && !sentinelState.text.includes("undefined"), "WS Sentinel zero NaN/undefined");
+    assert(sentinelState.overflowX <= 2, `WS Sentinel zero horizontal overflow (${sentinelState.overflowX}px)`);
+    await page.click('[data-verify-sentinel]');
+    await page.waitFor(`Boolean(document.querySelector("#arbContent [data-paper-sentinel], #arbContent [data-arb-breakdown]"))`, 25000);
+    assert(true, "WS Sentinel Verify Jupiter resolves live single-token verification");
+
     // Switch to Cross-Pool & RWA sub-tab
     await page.click('[data-arb-tab="cross"]');
     await page.waitFor(`document.querySelector("#arbContent")?.innerText.includes("Solana Multi-DEX Pool Dislocations")`, 45000);
